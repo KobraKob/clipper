@@ -312,6 +312,12 @@ test("DualFocusCropEditor shows Save draft only when opened with a job source", 
   );
   assert.match(jobHtml, /Save draft/);
   assert.match(jobHtml, /<video[^>]*preload="auto"/);
+  assert.match(jobHtml, /Editing controls/);
+  for (const panel of ["Regions", "Layout", "Cut", "Audio"]) {
+    assert.ok(jobHtml.includes(panel), `Missing compact editor panel: ${panel}`);
+  }
+  assert.match(jobHtml, /Change source/);
+  assert.doesNotMatch(jobHtml, /Drop source video here or browse/);
 });
 
 test("dualFocusEditorHelpers prevent polling cancellation race, handle fallback, save drafts, and strip upload prefixes", async () => {
