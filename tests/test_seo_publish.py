@@ -252,5 +252,147 @@ class TestPublish(unittest.TestCase):
         self.assertEqual(res["instagram"]["status"], "error")
 
 
+class TestVideoContextAndAntiSlop(unittest.TestCase):
+    AVENGERS_SOURCE = {
+        "source_video": "https://www.youtube.com/watch?v=avengers_doomsday",
+        "source_title": "Avengers: Doomsday | Final Trailer | Discover it in Dolby Cinema",
+        "source_channel": "Dolby",
+        "source_description": "Team up and stand together. Avengers: Doomsday arrives in theaters December 18.",
+        "source_categories": ["Entertainment"],
+        "source_tags": ["Avengers", "Doomsday", "Marvel", "Dolby Cinema"],
+    }
+
+    AVENGERS_CLIPS = [
+        (
+            "How's he ever gonna know who we are unless Stephen Grant approaches. "
+            "Do you think that boy doesn't know who you are? Every kid in this school knows who you are. "
+            "Are you Steve Rogers?",
+            "Why does it feel so wrong",
+        ),
+        (
+            "But we didn't know those choices would have consequences. "
+            "Holy crap, dad, were you a superhero? We were called the Avengers. "
+            "There are six of us.",
+            "Holy crap, dad, were you a superhero?",
+        ),
+        (
+            "Put aside your petty squabbles. I don't know what half of you do. "
+            "I don't even know who half of you are. If you can't find a way to stand together, "
+            "then we're already dead.",
+            "Put aside your petty squabbles",
+        ),
+    ]
+
+    SLOP_PHRASES = (
+        "what nobody tells you",
+        "impacts you",
+        "matter today",
+        "rules you must know",
+        "changes everything",
+        "really works",
+        "key breakdown",
+        "practical takeaways you can apply right away",
+        "highlights key moments with clear context",
+    )
+
+    FORBIDDEN_TAGS = {
+        "hows",
+        "holycrap",
+        "consequencesholy",
+        "livedstolen",
+        "questionabout",
+        "putaside",
+        "avengersall",
+        "december",
+        "selfcare",
+        "healthyhabits",
+        "mindset",
+        "lifestylebesttips",
+    }
+
+    def test_avengers_doomsday_clips_are_video_grounded_and_slop_free(self):
+        from clipper.seo_grounding import extract_video_context, is_generic_slop
+
+        for idx, (text, hook) in enumerate(self.AVENGERS_CLIPS, 1):
+            clip = {**self.AVENGERS_SOURCE, "hook": hook, "duration": 34.0}
+            ctx = extract_video_context(clip, text)
+            self.assertEqual(ctx.category, "entertainment", f"clip {idx}")
+            meta = generate_metadata(clip, text, llm=None, use_engine=False)
+
+            adj_tags = {item["tag"].lower() for item in meta["hashtag_pool"]["adjacent"]}
+            self.assertTrue({"#cinema", "#movies"} & adj_tags, f"expected entertainment tags, got {adj_tags}")
+            title = meta["youtube"]["title"]
+            self.assertIn("Avengers", title)
+            self.assertFalse(is_generic_slop(title), f"slop title on clip {idx}: {title}")
+
+            variant_titles = [v["title"] for v in meta["title_variants"]]
+            self.assertEqual(len(variant_titles), 3)
+            self.assertEqual(len({t.casefold() for t in variant_titles}), 3)
+            for vt in variant_titles:
+                self.assertFalse(is_generic_slop(vt), f"slop variant on clip {idx}: {vt}")
+                for bad in self.SLOP_PHRASES:
+                    self.assertNotIn(bad, vt.lower(), f"slop '{bad}' found in {vt}")
+
+            desc = meta["youtube"]["description"]
+            self.assertIn("Avengers: Doomsday", desc)
+            for bad in self.SLOP_PHRASES:
+                self.assertNotIn(bad, desc.lower(), f"slop '{bad}' found in description")
+
+            all_tags = (
+                list(meta["hashtags"])
+                + list(meta["instagram"]["hashtags"])
+                + [item["tag"].lstrip("#") for grp in meta["hashtag_pool"].values() for item in grp]
+            )
+            lowered_tags = {t.lower() for t in all_tags}
+            for forbidden in self.FORBIDDEN_TAGS:
+                self.assertNotIn(forbidden, lowered_tags, f"forbidden tag #{forbidden} on clip {idx}")
+
+    def test_mock_llm_movie_title_accepted_and_slop_variant_filtered(self):
+        llm = FakeLLM(
+            payload={
+                "primary_keyword": "avengers doomsday",
+                "keywords": ["avengers doomsday", "steve rogers", "stephen grant"],
+                "youtube_title": "Avengers: Doomsday — Are You Steve Rogers?",
+                "title_variants": [
+                    {"id": "direct", "angle": "Direct Hook", "title": "Avengers: Doomsday — Are You Steve Rogers?"},
+                    {"id": "curiosity", "angle": "Curiosity Gap", "title": "What Nobody Tells You About Avengers"},
+                    {"id": "question", "angle": "Bold Question", "title": "Does Stephen Grant Know Who Steve Rogers Is?"},
+                ],
+                "hashtags": ["AvengersDoomsday", "SteveRogers", "StephenGrant"],
+                "above_the_fold": "From Avengers: Doomsday: Stephen Grant confronts Steve Rogers at school.",
+                "detailed_overview": "A tense exchange asks whether everyone already recognizes Steve Rogers.",
+                "instagram_caption": "That Steve Rogers reveal hit hard in the Avengers: Doomsday trailer.",
+                "thumbnail_hooks": ["STEVE ROGERS", "FINAL TRAILER", "WHO ARE YOU"],
+                "alternate_names": ["Marvel Avengers"],
+                "misspellings": ["avengers domsday"],
+            }
+        )
+        text, hook = self.AVENGERS_CLIPS[0]
+        clip = {**self.AVENGERS_SOURCE, "hook": hook, "duration": 35.0}
+        meta = generate_metadata(clip, text, llm=llm, use_engine=False)
+
+        self.assertEqual(meta["youtube"]["title"], "Avengers: Doomsday — Are You Steve Rogers?")
+        variants = meta["title_variants"]
+        self.assertEqual(len(variants), 3)
+        for v in variants:
+            self.assertNotIn("what nobody tells you", v["title"].lower())
+
+    def test_local_filename_fallback_grounds_metadata_without_source_title(self):
+        from clipper.seo_grounding import infer_title_from_filename
+
+        inferred = infer_title_from_filename(r"C:\Users\demo\Downloads\F1_Monaco_Qualifying_Highlights_1080p.mp4")
+        self.assertEqual(inferred, "F1 Monaco Qualifying Highlights")
+
+        clip = {
+            "source_video": r"C:\Users\demo\Downloads\F1_Monaco_Qualifying_Highlights_1080p.mp4",
+            "duration": 32.0,
+        }
+        text = "Charles Leclerc clips the barrier at the swimming pool chicane during Q3 lap in Monaco."
+        meta = generate_metadata(clip, text, llm=None, use_engine=False)
+        combined = f"{meta['youtube']['title']} {meta['youtube']['description']}".lower()
+        self.assertIn("monaco", combined)
+        self.assertNotIn("1080p", combined)
+
+
 if __name__ == "__main__":
     unittest.main()

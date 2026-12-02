@@ -102,16 +102,16 @@ class Settings:
     # ---- Output / render ----
     out_width: int = int(_env("OUT_WIDTH", "1080"))
     out_height: int = int(_env("OUT_HEIGHT", "1920"))
-    video_crf: int = int(_env("VIDEO_CRF", "18"))
+    video_crf: int = int(_env("VIDEO_CRF", "21"))
     video_preset: str = _env("VIDEO_PRESET", "fast")
     layout: str = _env("LAYOUT", "fill")  # fill (face-tracked crop) | fit_blur (blurred backdrop)
 
     # ---- Hardware & Video Encoding (NVIDIA GPU NVENC / CPU) ----
     video_encoder: str = _env("VIDEO_ENCODER", "auto")  # auto | h264_nvenc | libx264 | h264_qsv
     nvenc_preset: str = _env("NVENC_PRESET", "p4")       # p1 to p7 (default p4)
-    nvenc_cq: int = int(_env("NVENC_CQ", "20"))          # constant quality (default 20)
+    nvenc_cq: int = int(_env("NVENC_CQ", "22"))          # constant quality (default 22)
     cpu_preset: str = _env("CPU_PRESET", _env("VIDEO_PRESET", "fast"))
-    cpu_crf: int = int(_env("CPU_CRF", _env("VIDEO_CRF", "18")))
+    cpu_crf: int = int(_env("CPU_CRF", _env("VIDEO_CRF", "21")))
     enable_encoder_fallback: bool = _env_bool("ENABLE_ENCODER_FALLBACK", True)
 
     # ---- Storage directories (Local & Deployed) ----

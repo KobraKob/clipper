@@ -230,6 +230,7 @@ class GroqLLM:
                 groq.InternalServerError,
             )
             self._not_found_error = groq.NotFoundError
+            self._bad_request_error = groq.BadRequestError
         except ImportError as exc:
             raise ImportError(
                 "groq package is not installed. Install via `pip install groq`."
@@ -237,18 +238,40 @@ class GroqLLM:
 
         self.tokens_used: int = 0
 
+    def _create_completion(self, model: str, prompt: str, *, use_json_format: bool = True):
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "temperature": 0.2,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if use_json_format:
+            kwargs["response_format"] = {"type": "json_object"}
+        return self.client.chat.completions.create(**kwargs)
+
     def complete_json(self, prompt: str, tier: str = "strong") -> Dict[str, Any]:
         """Request JSON completion using fast or strong tier model with automatic fallback."""
         model = self.s.groq_fast if tier == "fast" else self.s.groq_strong
 
         def call():
             try:
-                return self.client.chat.completions.create(
-                    model=model,
-                    temperature=0.2,
-                    response_format={"type": "json_object"},
-                    messages=[{"role": "user", "content": prompt}],
-                )
+                return self._create_completion(model, prompt, use_json_format=True)
+            except self._bad_request_error as bad_req:
+                # Some Groq reasoning/OSS models sporadically return json_validate_failed in strict
+                # json_object mode; recover by requesting plain JSON text and parsing via parse_json().
+                if "json_validate_failed" in str(bad_req) or "json" in str(bad_req).lower():
+                    logger.warning(
+                        "[groq] Strict JSON validation failed on %r (%s); retrying without response_format.",
+                        model,
+                        bad_req,
+                    )
+                    json_prompt = f"{prompt}\n\nIMPORTANT: Output ONLY a raw valid JSON object with no markdown or extra commentary."
+                    try:
+                        return self._create_completion(model, json_prompt, use_json_format=False)
+                    except self._bad_request_error:
+                        if model != self.s.groq_fast:
+                            logger.warning("[groq] Retrying JSON request on fast model %r.", self.s.groq_fast)
+                            return self._create_completion(self.s.groq_fast, json_prompt, use_json_format=False)
+                raise
             except self._not_found_error:
                 # If configured model is deprecated or not available, fallback to active Groq models
                 fallbacks = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]
@@ -261,12 +284,7 @@ class GroqLLM:
                             model,
                             fb,
                         )
-                        return self.client.chat.completions.create(
-                            model=fb,
-                            temperature=0.2,
-                            response_format={"type": "json_object"},
-                            messages=[{"role": "user", "content": prompt}],
-                        )
+                        return self._create_completion(fb, prompt, use_json_format=True)
                     except Exception:
                         continue
                 raise

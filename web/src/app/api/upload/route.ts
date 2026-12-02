@@ -3,6 +3,7 @@ import path from "path";
 import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 import { NextResponse } from "next/server";
+import { authorizeApiRequest } from "@/lib/requestAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,9 @@ function decodeFileName(value: string | null): string {
 }
 
 export async function POST(request: Request) {
+  const authError = authorizeApiRequest(request);
+  if (authError) return authError;
+
   let targetPath: string | undefined;
   try {
     const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -80,6 +84,9 @@ export async function POST(request: Request) {
     await pipeline(nodeStream, limiter, writeStream);
 
     if (totalBytes === 0) throw new Error("The selected video file is empty.");
+    if (contentLength !== null && totalBytes !== contentLength) {
+      throw new Error("Video upload stream was truncated before completion. Please retry.");
+    }
 
     const handle = await fs.open(/*turbopackIgnore: true*/ targetPath, "r");
     try {
@@ -107,7 +114,7 @@ export async function POST(request: Request) {
     const message = error instanceof Error ? error.message : "Failed to upload video.";
     const status = /maximum (request|allowed upload) size|exceeds maximum/i.test(message)
       ? 413
-      : /empty|file name/i.test(message)
+      : /empty|file name|truncated|container/i.test(message)
         ? 400
         : 500;
     return NextResponse.json({ error: message }, { status });

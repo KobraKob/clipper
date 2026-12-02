@@ -3,6 +3,7 @@ import path from "path";
 import { Readable, Transform } from "stream";
 import { pipeline } from "stream/promises";
 import { NextResponse } from "next/server";
+import { authorizeApiRequest } from "@/lib/requestAuth";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,9 @@ function decodeFileName(value: string | null): string {
 }
 
 export async function POST(request: Request) {
+  const authError = authorizeApiRequest(request);
+  if (authError) return authError;
+
   let targetPath: string | undefined;
   try {
     const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -85,6 +89,9 @@ export async function POST(request: Request) {
 
     if (totalBytes === 0) {
       throw new Error("The selected soundtrack is empty.");
+    }
+    if (contentLength !== null && totalBytes !== contentLength) {
+      throw new Error("Soundtrack upload stream was truncated before completion. Please retry.");
     }
 
     return NextResponse.json({

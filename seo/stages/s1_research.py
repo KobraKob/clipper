@@ -102,13 +102,14 @@ def collect_research(
             max_searches=4,
         )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    try:
         f_auto = executor.submit(_task_autocomplete)
         f_yt = executor.submit(_task_youtube)
         f_trends = executor.submit(_task_trends)
         f_web = executor.submit(_task_web)
 
-        # Enforce Section 4.2 strict 15s overall timeout across all parallel workers
+        # Enforce strict overall timeout across all parallel workers without blocking on slow threads
         futures_map = {
             f_auto: "autocomplete",
             f_yt: "youtube",
@@ -121,6 +122,7 @@ def collect_research(
         )
 
         for f in not_done:
+            f.cancel()
             name = futures_map.get(f, "unknown")
             logger.debug("[s1_research] %s worker exceeded %ss overall timeout", name, config.research_timeout_sec)
             warnings.append(f"{name}_timeout")
@@ -170,5 +172,7 @@ def collect_research(
             except Exception as exc:
                 logger.debug("[s1_research] web worker error: %s", exc)
                 warnings.append("web_failed")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     return research

@@ -30,7 +30,13 @@ export function hydrateJob(job: Job): JobView {
       stageIndex: PIPELINE_STAGES.length,
       stageId: "done",
       progress: 1.0,
-      progressMessage: job.progressInfo?.message || `${job.clips.length} vertical clips generated.`,
+      progressMessage:
+        job.progressInfo?.message ||
+        (job.mode === "dual_focus"
+          ? job.clips.length > 1
+            ? `${job.clips.length} Dual Focus 9:16 clips ready.`
+            : "Dual Focus 9:16 composition ready."
+          : `${job.clips.length} vertical clips generated.`),
     };
   }
 

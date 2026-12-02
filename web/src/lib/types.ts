@@ -1,5 +1,8 @@
+import type { DualFocusCropSettings } from "./dualFocusSchema";
+
 export type Provider = "local" | "groq" | "openrouter";
-export type Layout = "fill" | "fit_blur" | "split_screen";
+export type Layout = "fill" | "fit_blur" | "split_screen" | "dual_focus";
+export type JobMode = "auto_clips" | "dual_focus";
 export type SocialTemplate = "none" | "x" | "instagram" | "headline";
 export type Platform = "youtube" | "instagram";
 export type VideoEncoder = "auto" | "h264_nvenc" | "libx264" | "h264_qsv";
@@ -157,13 +160,58 @@ export type Clip = {
   titleVariants?: TitleVariant[];
   selectedTitleVariant?: string;
   seo?: ClipSeo;
+  dualFocusSettings?: DualFocusCropSettings;
   publish?: Partial<Record<Platform, PublishResult>>;
   schedule?: ClipSchedule;
   analytics?: ClipAnalytics;
 };
 
+export type DualFocusSourceOption = {
+  id: string;
+  kind: "upload" | "job";
+  fileName?: string;
+  jobId?: string;
+  label: string;
+  sizeBytes?: number;
+  updatedAt: number;
+  dualFocusSettings?: DualFocusCropSettings;
+};
+
+export type DualFocusRenderMode = "single" | "ai_clips";
+
+export type CreateDualFocusJobInput = {
+  sourceType?: "upload" | "job";
+  fileName?: string;
+  jobId?: string;
+  settings: DualFocusCropSettings;
+  renderMode?: DualFocusRenderMode;
+  clipCount?: number;
+  provider?: Provider;
+  captions?: boolean;
+  captionStyle?: string;
+  hookOverlay?: boolean;
+  progressBar?: boolean;
+  trimSilence?: boolean;
+  template?: SocialTemplate;
+  templateDisplayName?: string;
+  templateHandle?: string;
+  soundtrackPath?: string;
+  soundtrackVolume?: number;
+  soundtrackMode?: "auto" | "manual";
+  soundtrackStart?: number;
+  soundtrackEnd?: number;
+  soundtrackOverflow?: "trim" | "loop";
+  videoEncoder?: VideoEncoder;
+  loudnorm?: boolean;
+  idempotencyKey?: string;
+};
+
 export type Job = {
   id: string;
+  mode?: JobMode;
+  renderMode?: DualFocusRenderMode;
+  idempotencyKey?: string;
+  dualFocusSettings?: DualFocusCropSettings;
   source: string;
   sourceKind: "url" | "file";
   clipCount: number;

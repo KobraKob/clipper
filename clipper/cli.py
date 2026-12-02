@@ -72,7 +72,10 @@ def run(
         None, "--caption-position", help="Override caption position: bottom | middle | top."
     ),
     layout: Optional[str] = typer.Option(
-        None, "--layout", help="fill = face-tracked full-screen crop (default) | fit_blur = whole frame on blurred backdrop."
+        None, "--layout", help="fill = face-tracked full-screen crop (default) | fit_blur = blurred backdrop | split_screen | dual_focus."
+    ),
+    dual_focus_settings: Optional[str] = typer.Option(
+        None, "--dual-focus-settings", help="Path to validated dual_focus_settings.json when --layout dual_focus is used."
     ),
     template: str = typer.Option("none", "--template", help="Social frame: none | x | instagram | headline."),
     template_display_name: str = typer.Option("Your Name", "--template-name", help="Display name shown in social templates."),
@@ -148,6 +151,13 @@ def run(
     )
 
     try:
+        parsed_dual_focus_settings: Optional[dict] = None
+        if dual_focus_settings:
+            df_cfg_path = pathlib.Path(dual_focus_settings)
+            if not df_cfg_path.is_file():
+                raise FileNotFoundError(f"Dual Focus settings file not found: {df_cfg_path}")
+            parsed_dual_focus_settings = json.loads(df_cfg_path.read_text(encoding="utf-8"))
+
         manifest = run_pipeline(
             source=source,
             n_clips=clips,
@@ -174,6 +184,7 @@ def run(
             template=template,
             template_display_name=template_display_name,
             template_handle=template_handle,
+            dual_focus_settings=parsed_dual_focus_settings,
         )
 
         try:
@@ -486,6 +497,78 @@ def ab_stats(
 
     console.print(table)
     console.print(f"[dim]Total clips logged: {len(records)} across {p.resolve()}[/dim]")
+
+
+@app.command("dual-focus")
+def dual_focus(
+    source: str = typer.Argument(..., help="Path to source video file."),
+    settings_file: str = typer.Option(..., "--settings-file", "-c", help="Path to validated dual_focus_settings.json."),
+    job_id: str = typer.Option(..., "--job-id", help="Job identifier for manifest and progress tracking."),
+    workdir: str = typer.Option("workdir", "--workdir", "-w", help="Job working directory."),
+    outdir: str = typer.Option("outputs", "--outdir", "-o", help="Job output directory."),
+    encoder: Optional[str] = typer.Option(None, "--encoder", help="Video encoder: auto | h264_nvenc | libx264 | h264_qsv."),
+    loudnorm: bool = typer.Option(True, "--loudnorm/--no-loudnorm", help="Normalize audio loudness to -14 LUFS."),
+    captions: bool = typer.Option(False, "--captions/--no-captions", help="Transcribe speech and burn animated captions."),
+    caption_style: Optional[str] = typer.Option(None, "--caption-style", "-s", help="Caption preset key when --captions is enabled."),
+    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Transcription/AI provider override: local | groq | openrouter."),
+    hook_overlay: bool = typer.Option(False, "--hook-overlay/--no-hook-overlay", help="Burn opening label headline for first 2.5s."),
+    progress_bar: bool = typer.Option(False, "--progress-bar/--no-progress-bar", help="Render animated bottom progress bar."),
+    template: str = typer.Option("none", "--template", help="Social frame: none | x | instagram | headline."),
+    template_display_name: str = typer.Option("Your Name", "--template-name", help="Display name shown in social templates."),
+    template_handle: str = typer.Option("@yourhandle", "--template-handle", help="Handle shown in social templates."),
+    soundtrack: Optional[str] = typer.Option(None, "--soundtrack", help="Optional background soundtrack audio file."),
+    soundtrack_volume: float = typer.Option(0.18, "--soundtrack-volume", min=0.05, max=0.4, help="Soundtrack mix level (0.05-0.40)."),
+    soundtrack_mode: str = typer.Option("auto", "--soundtrack-mode", help="Soundtrack selection: auto or manual."),
+    soundtrack_start: float = typer.Option(0.0, "--soundtrack-start", min=0.0, help="Manual soundtrack section start in seconds."),
+    soundtrack_end: Optional[float] = typer.Option(None, "--soundtrack-end", min=0.0, help="Manual soundtrack section end in seconds."),
+    soundtrack_overflow: str = typer.Option("trim", "--soundtrack-overflow", help="Manual section behavior: trim or loop."),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose debug logging."),
+) -> None:
+    """Render a Dual Focus Crop 9:16 video from two static source crop regions."""
+    _setup_logging(verbose)
+    from .dual_focus import render_dual_focus_video, sanitize_error_message
+
+    cfg_path = pathlib.Path(settings_file)
+    if not cfg_path.is_file():
+        console.print("[bold red]Dual Focus configuration file not found.[/bold red]")
+        raise typer.Exit(code=1)
+
+    try:
+        raw_settings = json.loads(cfg_path.read_text(encoding="utf-8"))
+        manifest = render_dual_focus_video(
+            source_path=pathlib.Path(source),
+            out_dir=pathlib.Path(outdir),
+            raw_settings=raw_settings,
+            job_id=job_id,
+            work_dir=pathlib.Path(workdir),
+            encoder=encoder,
+            loudnorm=loudnorm,
+            captions=captions,
+            caption_style=caption_style,
+            provider=provider,
+            hook_overlay=hook_overlay,
+            progress_bar=progress_bar,
+            soundtrack_path=pathlib.Path(soundtrack) if soundtrack else None,
+            soundtrack_volume=soundtrack_volume,
+            soundtrack_mode=soundtrack_mode,
+            soundtrack_start=soundtrack_start,
+            soundtrack_end=soundtrack_end,
+            soundtrack_overflow=soundtrack_overflow,
+            template=template,
+            template_display_name=template_display_name,
+            template_handle=template_handle,
+            app_settings=Settings.create_custom(provider=provider, video_encoder=encoder) if (encoder or provider) else default_settings,
+        )
+        clip = (manifest.get("clips") or [{}])[0]
+        console.print(
+            f"[bold green]Dual Focus render complete![/bold green] Output: {pathlib.Path(str(clip.get('file', ''))).name}"
+        )
+    except Exception as exc:
+        safe_msg = sanitize_error_message(str(exc))
+        console.print(f"[bold red]Dual Focus render failed:[/bold red] {safe_msg}")
+        if verbose:
+            console.print_exception()
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

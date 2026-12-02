@@ -58,6 +58,13 @@ export default function NewCutPage() {
                 </Text>
               </HStack>
               <Button
+                label="Dual Focus Crop"
+                href="/dual-focus"
+                variant="secondary"
+                size="sm"
+                icon={<Icon icon={ScissorsGlyph} />}
+              />
+              <Button
                 label="Batch upload"
                 href="/library#batch"
                 variant="secondary"

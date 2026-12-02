@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
+from clipper.seo_grounding import content_tokens
 from .cache import SEOCache
 from .config import SEOConfig, get_seo_config
 from .quota import YouTubeQuotaTracker
@@ -46,30 +47,16 @@ class SEOPipeline:
         is_short: bool = True,
         trending_topics: Optional[Sequence[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """
-        Execute full SEO metadata pipeline for a video clip.
-
-        Returns:
-            Dict matching specification schema + backward-compatible keys.
-        """
+        """Execute full SEO metadata pipeline for a video clip."""
         warnings: List[str] = []
         clip = clip or {}
         clip_text = (transcript_text or str(clip.get("text") or "")).strip()
 
-        # Build chapters from segments if available
-        chapters = []
-        if segments:
-            for seg in segments:
-                s_time = float(seg.get("start", 0.0))
-                mins = int(s_time // 60)
-                secs = int(s_time % 60)
-                time_str = f"{mins}:{secs:02d}"
-                label = str(seg.get("label") or seg.get("text") or "Insight").strip()[:50]
-                chapters.append({"time": time_str, "label": label})
-        if not chapters:
-            chapters = [{"time": "0:00", "label": "Key Insight"}]
+        from clipper.seo import generate_chapters, generate_thumbnail_hooks
 
-        # [S0] Topic extraction
+        chapters = generate_chapters(clip, clip_text, segments=segments)
+
+        # [S0] Topic extraction (grounded in transcript + parent video metadata)
         topic_data = extract_topic(
             clip=clip,
             transcript_text=clip_text,
@@ -78,7 +65,7 @@ class SEOPipeline:
             language=self.config.language,
         )
 
-        # [S1] Research collector (parallel, cached, budgeted)
+        # [S1] Research collector (parallel, cached, strictly bounded by timeout)
         research_data = collect_research(
             topic_data=topic_data,
             config=self.config,
@@ -86,7 +73,6 @@ class SEOPipeline:
             quota_tracker=self.quota_tracker,
         )
 
-        # Merge any caller-provided trending topics into research
         if trending_topics:
             existing_queries = {item.get("query", "").lower() for item in research_data.get("trending_now", [])}
             for tt in trending_topics:
@@ -108,6 +94,10 @@ class SEOPipeline:
         )
         primary_kw = keywords_data.get("primary_keyword", "")
         secondary_kws = keywords_data.get("secondary_keywords", [])
+        subject_tokens = content_tokens(
+            f"{topic_data.get('source_title', '')} {' '.join(topic_data.get('entities', []))}",
+            include_weak=False,
+        )
 
         # [S3] Hashtag pool builder (10 topic / 10 trending / 10 adjacent)
         hashtag_pool, trending_confidence, tag_warnings = build_hashtag_pool(
@@ -128,12 +118,17 @@ class SEOPipeline:
             research_data=research_data,
             llm=self.llm,
             source_url=source_url,
+            transcript_text=clip_text,
         )
 
         title = draft.get("title", "")
         title_alts = draft.get("title_alternatives", [])
         desc_body = draft.get("description_body", "")
         ig_body = draft.get("instagram_caption_body", "")
+
+        chapters_block = "\n".join(f"{c['time']} - {c['label']}" for c in chapters)
+        if chapters_block and "Chapters:" not in desc_body:
+            desc_body = f"{desc_body.rstrip()}\n\nChapters:\n{chapters_block}".strip()
 
         # [S6 preliminary] Package draft to validate platform constraints
         platform_output, hidden_tags, final_desc = package_metadata(
@@ -149,7 +144,7 @@ class SEOPipeline:
         )
         yt_tags = platform_output["youtube_shorts"]["hashtags"]
 
-        # [S5] Validator with deterministic fallback / repair
+        # [S5] Validator with deterministic repair
         val_errors = validate_draft(
             draft_title=title,
             draft_description_body=desc_body,
@@ -158,9 +153,9 @@ class SEOPipeline:
             selected_yt_hashtags=yt_tags,
             hidden_tags=hidden_tags,
             language=topic_data.get("language", "en"),
+            subject_tokens=subject_tokens,
         )
 
-        # Retry loop if validation found errors and LLM is available
         retries = 0
         while val_errors and retries < self.config.max_retries and self.llm is not None:
             retries += 1
@@ -172,11 +167,14 @@ class SEOPipeline:
                 llm=self.llm,
                 source_url=source_url,
                 validation_errors=val_errors,
+                transcript_text=clip_text,
             )
             title = draft.get("title", "")
             title_alts = draft.get("title_alternatives", [])
             desc_body = draft.get("description_body", "")
             ig_body = draft.get("instagram_caption_body", "")
+            if chapters_block and "Chapters:" not in desc_body:
+                desc_body = f"{desc_body.rstrip()}\n\nChapters:\n{chapters_block}".strip()
 
             platform_output, hidden_tags, final_desc = package_metadata(
                 title=title,
@@ -198,9 +196,9 @@ class SEOPipeline:
                 selected_yt_hashtags=yt_tags,
                 hidden_tags=hidden_tags,
                 language=topic_data.get("language", "en"),
+                subject_tokens=subject_tokens,
             )
 
-        # If errors still remain after retries, repair and sanitize deterministically
         if val_errors:
             for ve in val_errors:
                 warnings.append(f"validation_warning:{ve}")
@@ -211,8 +209,8 @@ class SEOPipeline:
                 primary_keyword=primary_kw,
                 selected_yt_hashtags=yt_tags,
                 hidden_tags=hidden_tags,
+                subject_tokens=subject_tokens,
             )
-            # Re-package with sanitized inputs
             platform_output, hidden_tags, final_desc = package_metadata(
                 title=title,
                 title_alternatives=title_alts,
@@ -225,33 +223,28 @@ class SEOPipeline:
                 is_short=is_short,
             )
 
-        # Assemble final schema matching Section 5
         research_summary = {
             "primary_keyword": primary_kw,
             "secondary_keywords": secondary_kws,
             "providers_used": research_data.get("providers_used", []),
         }
 
-        # Build thumbnail hooks for downstream cover generator
-        pk_tokens = [w.title() for w in primary_kw.split()[:2]]
-        pk_short = " ".join(pk_tokens) if pk_tokens else "Key Tip"
-        thumbnail_hooks = {
-            "option_a": f"{pk_short} Secret",
-            "option_b": "Before It's Too Late",
-            "option_c": "Watch This First",
-        }
+        thumbnail_hooks = generate_thumbnail_hooks(
+            title=title,
+            hook=str(topic_data.get("hook") or clip.get("hook") or ""),
+            text=clip_text,
+            keywords=[primary_kw, *secondary_kws],
+            avoid_titles=[title, *title_alts],
+        )
 
-        # Title variants for A/B testing
-        title_variants = [
-            {"id": "direct", "title": title, "angle": "Direct Value"}
-        ]
-        angle_names = ["Curiosity Gap", "Stakes Question", "Bold Claim", "How-Why Explanation"]
+        title_variants = [{"id": "direct", "title": title, "angle": "Direct Impact"}]
+        angle_names = ["Curiosity Gap", "Bold Question", "Scene Context", "Specific Detail"]
         for idx, alt in enumerate(title_alts[:4], start=1):
-            angle = angle_names[idx - 1] if idx - 1 < len(angle_names) else f"Angle {idx}"
-            title_variants.append({"id": f"variant_{idx}", "title": alt, "angle": angle})
+            if alt and alt.casefold() != title.casefold():
+                angle = angle_names[idx - 1] if idx - 1 < len(angle_names) else f"Angle {idx}"
+                title_variants.append({"id": f"variant_{idx}", "title": alt, "angle": angle})
 
         result: Dict[str, Any] = {
-            # --- Section 5 Official Output Schema ---
             "title": title,
             "title_alternatives": title_alts[:4],
             "description": final_desc,
@@ -262,7 +255,6 @@ class SEOPipeline:
             "trending_confidence": trending_confidence,
             "warnings": warnings,
 
-            # --- Backward Compatibility for Publish, Ingest, Covers & Existing Tests ---
             "youtube": {
                 "title": title,
                 "title_variants": title_variants,
@@ -291,7 +283,9 @@ class SEOPipeline:
             "generated_by": "llm" if self.llm is not None else "heuristic",
             "seo_audit": {
                 "title_length": len(title),
-                "mobile_front_loaded": len(title) <= 60 or any(w.lower() in title[:50].lower() for w in primary_kw.split() if len(w) > 2),
+                "mobile_front_loaded": len(title) <= 60 or any(
+                    w.lower() in title[:50].lower() for w in primary_kw.split() if len(w) > 2
+                ),
                 "title_under_mobile_threshold": len(title) <= 60,
                 "chapters_count": len(chapters),
                 "starts_at_zero": bool(chapters and chapters[0].get("time") == "0:00"),

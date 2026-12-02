@@ -21,51 +21,39 @@ def package_metadata(
     config: SEOConfig,
     is_short: bool = True,
 ) -> Tuple[Dict[str, Any], List[str], str]:
-    """
-    Execute stage S6: Package metadata for YouTube Shorts and Instagram Reels.
-
-    Returns:
-        (platform_output, hidden_tags_list, final_youtube_description)
-    """
+    """Execute stage S6: Package metadata for YouTube Shorts and Instagram Reels."""
     topic_tags = [it["tag"] for it in hashtag_pool.get("topic", [])]
     trending_tags = [it["tag"] for it in hashtag_pool.get("trending", [])]
     adjacent_tags = [it["tag"] for it in hashtag_pool.get("adjacent", [])]
 
-    # 1. YouTube Shorts Packaging
-    # Visibility rule: The first 3 tags found in description are shown above the title.
-    # Order: Best topic tag, second topic tag, trending (or adjacent if low confidence).
+    # 1. YouTube Shorts / Video Packaging
+    # Prioritize the most specific clip topic tags first, add trending ONLY if high confidence.
     yt_selected: List[str] = []
-    if topic_tags:
-        yt_selected.append(topic_tags[0])
-    if len(topic_tags) > 1:
-        yt_selected.append(topic_tags[1])
+    for t in topic_tags[:3]:
+        if t not in yt_selected and len(yt_selected) < config.yt_hashtags:
+            yt_selected.append(t)
 
-    # 3rd visible tag: trending if confident, else adjacent or additional topic tag
-    if trending_confidence == "high" and trending_tags:
-        yt_selected.append(trending_tags[0])
-    elif adjacent_tags:
-        yt_selected.append(adjacent_tags[0])
-    elif len(topic_tags) > 2:
-        yt_selected.append(topic_tags[2])
+    if trending_confidence == "high" and trending_tags and trending_tags[0] not in yt_selected:
+        if len(yt_selected) < config.yt_hashtags:
+            yt_selected.append(trending_tags[0])
 
-    # 4th and 5th tags: mix
-    for a in adjacent_tags:
-        if a not in yt_selected and len(yt_selected) < config.yt_hashtags:
-            yt_selected.append(a)
-
-    # Reserved hashtag for Shorts (Shorts only!)
+    # Reserve #Shorts only for vertical short-form clips
     if is_short and "#Shorts" not in yt_selected and len(yt_selected) < config.yt_hashtags:
         yt_selected.append("#Shorts")
 
-    # Enforce config.yt_hashtags (hard max 15)
+    # Fill remaining visible slots up to config.yt_hashtags with topic/adjacent tags (prefer topic)
+    for tag in [*topic_tags[3:], *adjacent_tags]:
+        if len(yt_selected) >= config.yt_hashtags:
+            break
+        if tag not in yt_selected:
+            yt_selected.append(tag)
+
     yt_selected = yt_selected[: min(config.yt_hashtags, 15)]
 
-    # YouTube description final: body + empty line + hashtag line
     hashtag_line = " ".join(yt_selected)
     description_final = f"{description_body.rstrip()}\n\n{hashtag_line}".strip()
 
-    # 2. YouTube Hidden Tags
-    # Unselected pool tags + 3-6 longtail phrases, stripped of '#', max 450 chars
+    # 2. YouTube Hidden Tags (unselected pool tags + longtail phrases, max 450 chars)
     hidden_tags: List[str] = []
     used_chars = 0
 
@@ -93,24 +81,24 @@ def package_metadata(
 
     tags_field = ", ".join(hidden_tags)
 
-    # 3. Instagram Reels Packaging
-    # Mix: 2 topic, 1 trending (if high confidence, else adjacent/topic), 2 adjacent
+    # 3. Instagram Reels Packaging (prioritize topic tags, swap low-confidence trending)
     ig_selected: List[str] = []
-    for t in topic_tags[:2]:
-        if t not in ig_selected:
+    for t in topic_tags[:3]:
+        if t not in ig_selected and len(ig_selected) < config.ig_hashtags:
             ig_selected.append(t)
 
-    # Trending slot: if trending_confidence is high, use trending; if low, swap for adjacent or topic
     if trending_confidence == "high" and trending_tags and trending_tags[0] not in ig_selected:
-        ig_selected.append(trending_tags[0])
+        if len(ig_selected) < config.ig_hashtags:
+            ig_selected.append(trending_tags[0])
     elif adjacent_tags and adjacent_tags[0] not in ig_selected:
-        ig_selected.append(adjacent_tags[0])
-    elif len(topic_tags) > 2 and topic_tags[2] not in ig_selected:
-        ig_selected.append(topic_tags[2])
+        if len(ig_selected) < config.ig_hashtags:
+            ig_selected.append(adjacent_tags[0])
 
-    for a in adjacent_tags:
-        if a not in ig_selected and len(ig_selected) < config.ig_hashtags:
-            ig_selected.append(a)
+    for tag in [*topic_tags[3:], *adjacent_tags]:
+        if len(ig_selected) >= config.ig_hashtags:
+            break
+        if tag not in ig_selected:
+            ig_selected.append(tag)
 
     ig_selected = ig_selected[: config.ig_hashtags]
     ig_tag_line = " ".join(ig_selected)

@@ -452,7 +452,7 @@ export function JobStudio({ jobId }: { jobId: string }) {
                 />
                 <Text type="code" size="2xs" color="secondary">
                   {[
-                    job.provider,
+                    job.mode === "dual_focus" ? "Dual Focus Crop" : job.provider,
                     job.vertical ? "9:16" : "16:9",
                     job.captions ? job.captionStyle || "Captions" : "No captions",
                   ].join(" · ")}
@@ -476,6 +476,13 @@ export function JobStudio({ jobId }: { jobId: string }) {
                 size="sm"
                 icon={<Icon icon={RefreshGlyph} />}
                 onClick={() => void loadJob()}
+              />
+              <Button
+                label="Dual Focus Crop"
+                href={`/dual-focus?jobId=${encodeURIComponent(job.id)}`}
+                variant="secondary"
+                size="sm"
+                icon={<Icon icon={ScissorsGlyph} />}
               />
               <Button
                 label="New cut"

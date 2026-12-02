@@ -1,4 +1,13 @@
-import type { Clip, CreateJobInput, JobView, Platform, Provider } from "./types";
+import type { DualFocusCropSettings } from "./dualFocusSchema";
+import type {
+  Clip,
+  CreateDualFocusJobInput,
+  CreateJobInput,
+  DualFocusSourceOption,
+  JobView,
+  Platform,
+  Provider,
+} from "./types";
 
 async function parseError(res: Response): Promise<string> {
   try {
@@ -148,18 +157,78 @@ export async function resetYouTubeAuth(): Promise<{ success: boolean; message: s
   return res.json();
 }
 
+export type ScheduleProgressCallback = (progress: number, stage: string) => void;
+
 export async function scheduleClip(
   jobId: string,
   clipId: string,
   platform: Platform | "both",
   scheduledAtIso: string,
+  onProgress?: ScheduleProgressCallback,
 ): Promise<JobView> {
-  const res = await fetch(`/api/jobs/${jobId}/clips/${clipId}/schedule`, {
+  const res = await fetch(`/api/jobs/${jobId}/clips/${clipId}/schedule?stream=1`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/x-ndjson, application/json",
+    },
     body: JSON.stringify({ platform, scheduledAtIso }),
   });
+
   if (!res.ok) throw new Error(await parseError(res));
+
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/x-ndjson") && res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalJob: JobView | null = null;
+    let streamError: string | null = null;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            const event = JSON.parse(trimmed) as {
+              progress?: number;
+              message?: string;
+              job?: JobView;
+              error?: string;
+            };
+            if (event.error) {
+              streamError = event.error;
+            }
+            if (typeof event.progress === "number" && onProgress) {
+              onProgress(event.progress, event.message || "");
+            }
+            if (event.job) {
+              finalJob = event.job;
+            }
+          } catch {
+            // Ignore non-JSON line
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    if (streamError) {
+      throw new Error(streamError);
+    }
+    if (finalJob) {
+      return finalJob;
+    }
+    throw new Error("Scheduling ended without returning job details.");
+  }
+
   return res.json();
 }
 
@@ -217,5 +286,50 @@ export async function fetchJobLogs(id: string): Promise<{
   if (!res.ok) throw new Error(await parseError(res));
   return res.json();
 }
+
+export async function fetchDualFocusSources(): Promise<DualFocusSourceOption[]> {
+  const res = await fetch("/api/dual-focus/sources", { cache: "no-store" });
+  if (!res.ok) throw new Error(await parseError(res));
+  const body = (await res.json()) as { sources?: DualFocusSourceOption[] };
+  return body.sources ?? [];
+}
+
+export function dualFocusMediaUrl(source: { kind: "upload" | "job"; fileName?: string; jobId?: string }): string {
+  const params = new URLSearchParams();
+  params.set("sourceType", source.kind);
+  if (source.kind === "upload" && source.fileName) params.set("fileName", source.fileName);
+  if (source.kind === "job" && source.jobId) params.set("jobId", source.jobId);
+  return `/api/dual-focus/media?${params.toString()}`;
+}
+
+export async function submitDualFocusRender(
+  input: CreateDualFocusJobInput,
+): Promise<JobView & { jobId?: string; deduplicated?: boolean }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (input.idempotencyKey) {
+    headers["Idempotency-Key"] = input.idempotencyKey;
+  }
+  const res = await fetch("/api/dual-focus-crop", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
+export async function saveJobDualFocusSettings(
+  jobId: string,
+  settings: DualFocusCropSettings,
+): Promise<JobView> {
+  const res = await fetch(`/api/jobs/${jobId}/dual-focus`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ settings }),
+  });
+  if (!res.ok) throw new Error(await parseError(res));
+  return res.json();
+}
+
 
 

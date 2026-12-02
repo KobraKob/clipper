@@ -19,6 +19,12 @@ from .config import Settings, settings as default_settings
 from .cover import generate_thumbnail_options, pick_cover_frame
 from .cut import cut
 from .distribution import format_top_hooks_prompt_context
+from .dual_focus import (
+    compute_composition_plan,
+    probe_display_video,
+    render_dual_focus_clip,
+    validate_dual_focus_settings,
+)
 from .ingest import download, extract_audio, is_url, load_source_info
 from .providers import get_llm, get_transcriber
 from .providers.base import LLM, Transcriber
@@ -31,6 +37,7 @@ from .retention import (
 from .scoring import rank
 from .selection import run as select_clips
 from .seo import generate_metadata
+from .seo_grounding import infer_title_from_filename
 from .soundtrack import analyze_soundtrack, mix_manual_soundtrack, mix_soundtrack
 from .social_templates import apply_social_template, validate_social_template
 from .trends import fetch_trending_topics
@@ -126,6 +133,99 @@ def get_transcript(
     return transcript_data
 
 
+def _render_clip_output(
+    raw_clip: pathlib.Path,
+    final_clip_path: pathlib.Path,
+    *,
+    s: Settings,
+    vertical: bool,
+    layout: str,
+    scene_cuts: List[float],
+    ass_file: Optional[pathlib.Path],
+    encoder: Optional[str],
+    loudnorm: bool,
+    progress_bar: bool,
+    clip_duration: float,
+    dual_focus_settings: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Render a cut clip into its target format (Dual Focus, Vertical reframe, captions-only, or passthrough)."""
+    chosen_enc = encoder or s.video_encoder
+    is_df_layout = layout == "dual_focus" or layout.startswith("dual_focus:")
+    if vertical and is_df_layout:
+        if not isinstance(dual_focus_settings, dict):
+            raise ValueError("Dual Focus layout requires dual_focus_settings.")
+        clip_info = probe_display_video(raw_clip)
+        df_without_trim = {k: v for k, v in dual_focus_settings.items() if k != "trim"}
+        validated_df = validate_dual_focus_settings(
+            df_without_trim,
+            source_width=clip_info.display_width,
+            source_height=clip_info.display_height,
+            source_duration=clip_info.duration,
+        )
+        plan = compute_composition_plan(
+            validated_df,
+            clip_info.display_width,
+            clip_info.display_height,
+        )
+        logger.info(
+            "  -> Rendering %dx%d Dual Focus (%s, captions: %s, loudnorm: %s, progress: %s)...",
+            plan.out_w,
+            plan.out_h,
+            plan.layout,
+            bool(ass_file),
+            loudnorm,
+            progress_bar,
+        )
+        return render_dual_focus_clip(
+            source_path=raw_clip,
+            out_path=final_clip_path,
+            plan=plan,
+            has_audio=clip_info.has_audio,
+            encoder=chosen_enc,
+            loudnorm=loudnorm,
+            ass_path=ass_file,
+            fonts_dir=FONTS_DIR if ass_file is not None else None,
+            progress_bar=progress_bar,
+            clip_duration=clip_duration,
+            app_settings=s,
+        )
+
+    if vertical:
+        logger.info(
+            "  -> Rendering %dx%d vertical (%s layout, loudnorm: %s, progress: %s)...",
+            s.out_width,
+            s.out_height,
+            layout,
+            loudnorm,
+            progress_bar,
+        )
+        render_vertical(
+            raw_clip,
+            final_clip_path,
+            out_w=s.out_width,
+            out_h=s.out_height,
+            scene_cuts=scene_cuts,
+            ass_path=ass_file,
+            fonts_dir=FONTS_DIR,
+            layout=layout,
+            crf=s.video_crf,
+            preset=s.video_preset,
+            encoder=chosen_enc,
+            fallback_to_cpu=s.enable_encoder_fallback,
+            s=s,
+            loudnorm=loudnorm,
+            progress_bar=progress_bar,
+            duration=clip_duration,
+        )
+        return chosen_enc
+
+    if ass_file is not None:
+        burn_captions(raw_clip, ass_file, final_clip_path)
+    else:
+        shutil.copy(raw_clip, final_clip_path)
+    return chosen_enc
+
+
 def run_pipeline(
     source: str,
     n_clips: int = 5,
@@ -155,6 +255,7 @@ def run_pipeline(
     template_display_name: str = "Your Name",
     template_handle: str = "@yourhandle",
     selection_mode: Optional[str] = None,
+    dual_focus_settings: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """
@@ -165,9 +266,15 @@ def run_pipeline(
     s = app_settings or default_settings
     style = get_style(caption_style or s.caption_style, s.caption_position or None)
     layout = layout or s.layout
+    is_dual_focus = layout == "dual_focus"
     template = validate_social_template(template)
     if template != "none" and not vertical:
         raise ValueError("Social media templates require Vertical 9:16 to be enabled.")
+    if is_dual_focus:
+        if not vertical:
+            raise ValueError("Dual Focus Crop requires Vertical 9:16 to be enabled.")
+        if not isinstance(dual_focus_settings, dict):
+            raise ValueError("Dual Focus layout requires dual_focus_settings.")
     seo_on = s.seo_enabled if seo is None else seo
     base_work_dir = pathlib.Path(work_dir or "workdir")
     base_out_dir = pathlib.Path(output_dir or "outputs")
@@ -210,6 +317,25 @@ def run_pipeline(
             video_path = pathlib.Path(source)
             if not video_path.exists():
                 raise FileNotFoundError(f"Source video file not found: {video_path}")
+
+        validated_df: Optional[Dict[str, Any]] = None
+        df_plan: Any = None
+        df_out_w = s.out_width
+        df_out_h = s.out_height
+        if is_dual_focus and dual_focus_settings is not None:
+            df_info = probe_display_video(video_path)
+            validated_df = validate_dual_focus_settings(
+                dual_focus_settings,
+                source_width=df_info.display_width,
+                source_height=df_info.display_height,
+                source_duration=df_info.duration,
+            )
+            validated_df.pop("trim", None)
+            df_plan = compute_composition_plan(
+                validated_df, df_info.display_width, df_info.display_height
+            )
+            df_out_w = df_plan.out_w
+            df_out_h = df_plan.out_h
 
         _log_elapsed("source download / lookup", stage_started)
         write_progress(job_dir, "ingest", 15, "Source downloaded. Extracting audio...", base_out_dir)
@@ -374,7 +500,6 @@ def run_pipeline(
         for idx, clip in enumerate(ranked_clips, start=1):
             clip_started = time.perf_counter()
             clip_title = clip.get("title") or f"Clip {idx}"
-            slug = slugify(clip_title)
             current_pct = 60 + int((idx - 1) / max(1, len(ranked_clips)) * 35)
             write_progress(
                 job_dir,
@@ -392,9 +517,6 @@ def run_pipeline(
             raw_clip = job_dir / f"clip_{idx}_raw.mp4"
             cut(video_path, start_time, end_time, raw_clip, pad=pad_offset)
             clean_raw_clip = raw_clip
-
-            final_clip_name = f"{idx:02d}_{slug}.mp4"
-            final_clip_path = base_out_dir / final_clip_name
 
             # Words & segments that fall inside this clip
             padded_start = max(0.0, start_time - pad_offset)
@@ -432,12 +554,28 @@ def run_pipeline(
                         logger.warning("[pipeline] Silence trimming failed for clip %d: %s; using untrimmed cut.", idx, exc)
 
             transcript_text = " ".join(str(w["w"]).strip() for w in clip_words) or clip.get("text", "")
+            inferred_source_title = source_info.get("title") or (
+                "" if is_url(source) else infer_title_from_filename(source)
+            )
+            full_transcript_head = " ".join(
+                str(seg.get("text") or "").strip() for seg in segments[:8] if seg.get("text")
+            )[:600]
 
             seo_data: Optional[Dict[str, Any]] = None
             if seo_on:
                 logger.info("  -> Generating Title A/B variants, SEO chapters, tags & thumbnail hooks...")
                 seo_data = generate_metadata(
-                    {**clip, "duration": clip_duration, "source_title": source_info.get("title")},
+                    {
+                        **clip,
+                        "duration": clip_duration,
+                        "source_video": source,
+                        "source_title": inferred_source_title,
+                        "source_channel": source_info.get("channel") or "",
+                        "source_description": source_info.get("description") or "",
+                        "source_categories": source_info.get("categories") or [],
+                        "source_tags": source_info.get("tags") or [],
+                        "transcript_context": full_transcript_head,
+                    },
                     transcript_text,
                     llm=llm_service,
                     language=s.seo_language,
@@ -449,13 +587,17 @@ def run_pipeline(
                     segments=None if is_trimmed else clip_segments,
                 )
 
+            seo_title = (seo_data or {}).get("youtube", {}).get("title") or clip_title
+            slug = slugify(seo_title)
+            final_clip_name = f"{idx:02d}_{slug}.mp4"
+            final_clip_path = base_out_dir / final_clip_name
+
             # Generate 3 distinct thumbnail options from clean raw clip (BEFORE subtitle / hook burn-in)
             clip_record_cover: Optional[str] = None
             thumbnail_bundle: Optional[Dict[str, Any]] = None
             if cover_frame:
                 cover_path = base_out_dir / f"{idx:02d}_{slug}_cover.jpg"
                 try:
-                    seo_title = (seo_data or {}).get("youtube", {}).get("title") or clip_title
                     seo_keywords = (seo_data or {}).get("keywords") or []
                     seo_thumb_hooks = (seo_data or {}).get("thumbnail_hooks")
                     thumbnail_bundle = generate_thumbnail_options(
@@ -478,7 +620,7 @@ def run_pipeline(
                         clip_record_cover = None
 
             ass_file: Optional[pathlib.Path] = None
-            if captions and clip_words:
+            if captions and (clip_words or (hook_overlay and clip.get("hook"))):
                 logger.info("  -> Building '%s' animated captions (Hook overlay: %s)...", style.key, hook_overlay)
                 ass_file = job_dir / f"clip_{idx}.ass"
                 ass_file.write_text(
@@ -486,8 +628,8 @@ def run_pipeline(
                         clip_words,
                         clip_start=effective_clip_start,
                         style=style,
-                        play_w=s.out_width,
-                        play_h=s.out_height,
+                        play_w=df_out_w,
+                        play_h=df_out_h,
                         hook=clip.get("hook") if hook_overlay else None,
                         hook_duration=2.5,
                         enable_keywords=True,
@@ -496,31 +638,21 @@ def run_pipeline(
                     encoding="utf-8",
                 )
 
-            if vertical:
-                logger.info("  -> Rendering %dx%d vertical (%s layout, loudnorm: %s, progress: %s)...", s.out_width, s.out_height, layout, loudnorm, progress_bar)
-                rel_cuts = [c - padded_start for c in scene_cuts if start_time <= c <= end_time]
-                render_vertical(
-                    raw_clip,
-                    final_clip_path,
-                    out_w=s.out_width,
-                    out_h=s.out_height,
-                    scene_cuts=rel_cuts,
-                    ass_path=ass_file,
-                    fonts_dir=FONTS_DIR,
-                    layout=layout,
-                    crf=s.video_crf,
-                    preset=s.video_preset,
-                    encoder=encoder or s.video_encoder,
-                    fallback_to_cpu=s.enable_encoder_fallback,
-                    s=s,
-                    loudnorm=loudnorm,
-                    progress_bar=progress_bar,
-                    duration=clip_duration,
-                )
-            elif ass_file is not None:
-                burn_captions(raw_clip, ass_file, final_clip_path)
-            else:
-                shutil.copy(raw_clip, final_clip_path)
+            resolved_layout_label = f"dual_focus:{df_plan.layout}" if (is_dual_focus and df_plan is not None) else (layout if vertical else "original")
+            chosen_clip_encoder = _render_clip_output(
+                raw_clip=raw_clip,
+                final_clip_path=final_clip_path,
+                s=s,
+                vertical=vertical,
+                layout=layout,
+                scene_cuts=[c - padded_start for c in scene_cuts if start_time <= c <= end_time],
+                ass_file=ass_file,
+                encoder=encoder,
+                loudnorm=loudnorm,
+                progress_bar=progress_bar,
+                clip_duration=clip_duration,
+                dual_focus_settings=validated_df,
+            )
 
             soundtrack_record: Optional[Dict[str, Any]] = None
             if resolved_soundtrack is not None and soundtrack_profile is not None:
@@ -579,13 +711,15 @@ def run_pipeline(
                 "captions": captions,
                 "caption_style": style.key if captions else None,
                 "trim_silence": is_trimmed,
-                "layout": layout if vertical else "original",
-                "encoder": encoder or s.video_encoder,
+                "layout": resolved_layout_label,
+                "encoder": chosen_clip_encoder,
                 "hook_overlay": hook_overlay,
                 "progress_bar": progress_bar,
                 "loudnorm": loudnorm,
                 "publish": {},
             }
+            if validated_df is not None:
+                clip_record["dual_focus_settings"] = validated_df
             if clip_record_cover:
                 clip_record["cover_image"] = clip_record_cover
             if thumbnail_bundle:
@@ -632,6 +766,7 @@ def run_pipeline(
             "template": template,
             "template_display_name": template_display_name,
             "template_handle": template_handle,
+            **({"mode": "dual_focus", "dual_focus_settings": validated_df} if validated_df is not None else {}),
             "soundtrack": {
                 "enabled": resolved_soundtrack is not None,
                 "file": str(resolved_soundtrack) if resolved_soundtrack else None,
@@ -794,6 +929,27 @@ def rerender_clip(
             except Exception as exc:
                 logger.warning("[pipeline] Silence trimming failed on rerender: %s", exc)
 
+    clip_df_settings = clip.get("dual_focus_settings") or manifest.get("dual_focus_settings")
+    df_play_w = s.out_width
+    df_play_h = s.out_height
+    if (current_layout == "dual_focus" or current_layout.startswith("dual_focus:")) and isinstance(clip_df_settings, dict):
+        src_df_info = probe_display_video(video_path)
+        clean_df = {k: v for k, v in clip_df_settings.items() if k != "trim"}
+        validated_rerender_df = validate_dual_focus_settings(
+            clean_df,
+            source_width=src_df_info.display_width,
+            source_height=src_df_info.display_height,
+            source_duration=src_df_info.duration,
+        )
+        rerender_plan = compute_composition_plan(
+            validated_rerender_df,
+            src_df_info.display_width,
+            src_df_info.display_height,
+        )
+        df_play_w = rerender_plan.out_w
+        df_play_h = rerender_plan.out_h
+        clip_df_settings = validated_rerender_df
+
     ass_file: Optional[pathlib.Path] = None
     if clip_words and has_captions and style is not None:
         ass_file = job_dir / f"clip_{rank}.ass"
@@ -802,8 +958,8 @@ def rerender_clip(
                 clip_words,
                 clip_start=effective_clip_start,
                 style=style,
-                play_w=s.out_width,
-                play_h=s.out_height,
+                play_w=df_play_w,
+                play_h=df_play_h,
                 hook=clip.get("hook") if hook_overlay else None,
                 hook_duration=2.5,
                 enable_keywords=True,
@@ -842,30 +998,20 @@ def rerender_clip(
         except Exception:
             pass
 
-    if current_layout != "original":
-        rel_cuts = [c - padded_start for c in scene_cuts if start_time <= c <= end_time]
-        render_vertical(
-            raw_clip,
-            final_clip_path,
-            out_w=s.out_width,
-            out_h=s.out_height,
-            scene_cuts=rel_cuts,
-            ass_path=ass_file,
-            fonts_dir=FONTS_DIR,
-            layout=current_layout,
-            crf=s.video_crf,
-            preset=s.video_preset,
-            encoder=chosen_enc,
-            fallback_to_cpu=s.enable_encoder_fallback,
-            s=s,
-            loudnorm=loudnorm,
-            progress_bar=progress_bar,
-            duration=clip_duration,
-        )
-    elif ass_file is not None:
-        burn_captions(raw_clip, ass_file, final_clip_path)
-    else:
-        shutil.copy(raw_clip, final_clip_path)
+    chosen_enc = _render_clip_output(
+        raw_clip=raw_clip,
+        final_clip_path=final_clip_path,
+        s=s,
+        vertical=current_layout != "original",
+        layout=current_layout,
+        scene_cuts=[c - padded_start for c in scene_cuts if start_time <= c <= end_time],
+        ass_file=ass_file,
+        encoder=chosen_enc,
+        loudnorm=loudnorm,
+        progress_bar=progress_bar,
+        clip_duration=clip_duration,
+        dual_focus_settings=clip_df_settings,
+    )
 
     if current_template != "none":
         logger.info("[pipeline] Applying %s social template to clip %s.", current_template, rank)

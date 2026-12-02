@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from clipper.seo_grounding import content_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -17,10 +19,8 @@ def _is_valid_pool_tag(tag: str) -> bool:
     body = tag[1:]
     if not (1 <= len(body) <= 29):
         return False
-    # Check ASCII / standard regex first
     if re.match(r"^#[\w]{1,29}$", tag):
         return True
-    # Unicode fallback supporting combining marks (matras / diacritics)
     has_letter = False
     for ch in body:
         cat = unicodedata.category(ch)
@@ -41,28 +41,26 @@ def validate_draft(
     selected_yt_hashtags: List[str],
     hidden_tags: List[str],
     language: str = "en",
+    subject_tokens: Optional[Sequence[str]] = None,
 ) -> List[str]:
-    """
-    Validate all deterministic platform and quality constraints.
-
-    Returns:
-        List of error description strings. If empty, validation succeeded.
-    """
+    """Validate deterministic platform and grounding constraints."""
     errors: List[str] = []
 
-    # 1. Title rules
     t_len = len(draft_title)
     if not (1 <= t_len <= 100):
         errors.append(f"Title length {t_len} outside [1, 100]")
     if "#" in draft_title:
         errors.append("Title contains forbidden '#' character")
 
-    pk_words = [w.lower() for w in re.findall(r"\w+", primary_keyword or "") if len(w) > 2]
-    title_words = [w.lower() for w in re.findall(r"\w+", draft_title)]
-    if pk_words and not any(w in title_words for w in pk_words):
-        errors.append(f"Title does not contain primary keyword tokens from {primary_keyword!r}")
+    pk_words = content_tokens(primary_keyword or "", include_weak=False) or [
+        w.lower() for w in re.findall(r"\w+", primary_keyword or "") if len(w) > 2
+    ]
+    subj_words = [w.lower() for w in (subject_tokens or ()) if len(w) > 2]
+    allowed_words = set(pk_words) | set(subj_words)
+    title_words = {w.lower() for w in re.findall(r"\w+", draft_title)}
+    if allowed_words and not allowed_words.intersection(title_words):
+        errors.append(f"Title does not contain primary keyword or subject tokens from {primary_keyword!r}")
 
-    # 2. Description rules
     d_len = len(draft_description_body)
     if d_len > 5000:
         errors.append(f"Description length {d_len} exceeds 5000 chars")
@@ -70,10 +68,9 @@ def validate_draft(
         errors.append("Description body contains forbidden '#' character")
 
     head_125 = draft_description_body[:125].lower()
-    if pk_words and not any(w in head_125 for w in pk_words):
-        errors.append("First 125 chars of description must contain primary keyword token")
+    if allowed_words and not any(w in head_125 for w in allowed_words):
+        errors.append("First 125 chars of description must contain primary keyword or subject token")
 
-    # 3. Hashtag pool rules: exactly 30 unique, 10 per group, matching pattern
     seen_pool: Set[str] = set()
     for grp_name in ("topic", "trending", "adjacent"):
         items = hashtag_pool.get(grp_name, [])
@@ -90,7 +87,6 @@ def validate_draft(
     if len(seen_pool) != 30:
         errors.append(f"Total unique hashtags in pool is {len(seen_pool)}, expected 30")
 
-    # 4. Trending tag relevance check: relevance >= 0.5
     for it in hashtag_pool.get("trending", []):
         rel = it.get("relevance")
         if rel is not None:
@@ -100,14 +96,12 @@ def validate_draft(
             except (ValueError, TypeError):
                 pass
 
-    # 4. YouTube hashtags selected: 3 <= n <= 5 (hard ceiling 15)
     yt_n = len(selected_yt_hashtags)
     if yt_n > 15:
         errors.append(f"FATAL: YouTube hashtags count {yt_n} exceeds hard limit of 15")
     if yt_n < 3:
         errors.append(f"YouTube hashtags count {yt_n} below recommended minimum 3")
 
-    # 5. Hidden tags: total length <= 450 chars, no '#'
     tags_field = ", ".join(hidden_tags)
     if len(tags_field) > 450:
         errors.append(f"Hidden tags length {len(tags_field)} exceeds 450 chars")
@@ -124,30 +118,29 @@ def repair_and_sanitize(
     primary_keyword: str,
     selected_yt_hashtags: List[str],
     hidden_tags: List[str],
+    subject_tokens: Optional[Sequence[str]] = None,
 ) -> Tuple[str, str, List[str], List[str]]:
-    """
-    Deterministic sanitizer that guarantees valid platform metadata even if validation failed.
-    """
-    # 1. Clean title
+    """Deterministic sanitizer that guarantees valid platform metadata."""
     title = re.sub(r"#\S*", "", draft_title).replace("#", "").strip()
     title = " ".join(title.split())
     if not title:
         title = primary_keyword.title()
 
-    pk_words = [w.lower() for w in re.findall(r"\w+", primary_keyword or "") if len(w) > 2]
-    first_words = " ".join(title.split()[:5]).lower()
-    if pk_words and not any(w in first_words for w in pk_words):
+    pk_words = content_tokens(primary_keyword or "", include_weak=False) or [
+        w.lower() for w in re.findall(r"\w+", primary_keyword or "") if len(w) > 2
+    ]
+    allowed_words = set(pk_words) | {w.lower() for w in (subject_tokens or ()) if len(w) > 2}
+    first_words = " ".join(title.split()[:6]).lower()
+    if allowed_words and not any(w in first_words for w in allowed_words):
         title = f"{primary_keyword.title()}: {title}"
 
     title = title[:100].strip()
 
-    # 2. Clean description body
     desc_body = re.sub(r"#\S*", "", draft_description_body).replace("#", "").strip()
-    if pk_words and not any(w in desc_body[:125].lower() for w in pk_words):
-        desc_body = f"{primary_keyword.title()} breakdown: {desc_body}"
+    if allowed_words and not any(w in desc_body[:125].lower() for w in allowed_words):
+        desc_body = f"{primary_keyword.title()} — {desc_body}"
     desc_body = desc_body[:4900].strip()
 
-    # 3. Sanitize selected YouTube hashtags (hard limit 15, default 5)
     clean_yt = [t for t in selected_yt_hashtags if _is_valid_pool_tag(t)]
     if len(clean_yt) > 15:
         clean_yt = clean_yt[:15]
@@ -159,7 +152,6 @@ def repair_and_sanitize(
             if len(clean_yt) >= 3:
                 break
 
-    # 4. Sanitize hidden tags
     clean_hidden: List[str] = []
     used_len = 0
     for h in hidden_tags:

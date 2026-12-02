@@ -39,6 +39,7 @@ import {
   selectThumbnailOption,
   selectTitleVariant,
 } from "@/lib/api";
+import { CaptionPreviewSwatch } from "@/components/CaptionSwatch";
 import { CAPTION_STYLE_OPTIONS } from "@/lib/captionStyles";
 import { normalizeTitleVariants } from "@/lib/titleVariants";
 import type { Clip, Platform, SocialTemplate } from "@/lib/types";
@@ -69,6 +70,19 @@ function formatTimecode(seconds: number): string {
   return `${mins}:${secs}`;
 }
 
+function formatDualFocusLayout(layout: string): string {
+  switch (layout) {
+    case "stacked":
+      return "Stacked";
+    case "picture_in_picture":
+      return "Picture-in-Picture";
+    case "equal_split":
+      return "Equal Split";
+    default:
+      return layout.replaceAll("_", " ");
+  }
+}
+
 function defaultScheduleIso(): string {
   const d = new Date(Date.now() + 2 * 3600 * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -82,82 +96,6 @@ function triggerDownload(url: string, filename: string) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-}
-
-function CaptionPreviewSwatch({ styleKey }: { styleKey: string }) {
-  const option = CAPTION_STYLE_OPTIONS.find((o) => o.key === styleKey) || CAPTION_STYLE_OPTIONS[0];
-  const words = styleKey === "one_word" ? ["THIS"] : ["MAKE", "IT", "COUNT"];
-
-  return (
-    <svg
-      viewBox="0 0 260 56"
-      role="img"
-      aria-label={`Illustrative caption preview: ${option.label}`}
-      className="h-14 w-full rounded-lg bg-body"
-    >
-      <rect x="1" y="1" width="258" height="54" rx="8" fill="#090b12" stroke="rgba(255,255,255,0.14)" />
-      {words.length === 1 ? (
-        <text
-          x="130"
-          y="36"
-          textAnchor="middle"
-          fill={option.active}
-          stroke={option.stroke}
-          strokeWidth="3"
-          paintOrder="stroke"
-          fontSize="20"
-          fontWeight="900"
-        >
-          {option.upper ? words[0] : words[0].toLowerCase()}
-        </text>
-      ) : (
-        <g>
-          {option.activeBg ? (
-            <rect x="106" y="14" width="48" height="26" rx="4" fill={option.activeBg} />
-          ) : null}
-          <text
-            x="68"
-            y="34"
-            textAnchor="middle"
-            fill={option.base}
-            stroke={option.stroke}
-            strokeWidth="2.5"
-            paintOrder="stroke"
-            fontSize="15"
-            fontWeight="800"
-          >
-            {option.upper ? words[0] : words[0].toLowerCase()}
-          </text>
-          <text
-            x="130"
-            y="34"
-            textAnchor="middle"
-            fill={option.active}
-            stroke={option.activeBg ? "none" : option.stroke}
-            strokeWidth="2.5"
-            paintOrder="stroke"
-            fontSize="15"
-            fontWeight="800"
-          >
-            {option.upper ? words[1] : words[1].toLowerCase()}
-          </text>
-          <text
-            x="194"
-            y="34"
-            textAnchor="middle"
-            fill={option.base}
-            stroke={option.stroke}
-            strokeWidth="2.5"
-            paintOrder="stroke"
-            fontSize="15"
-            fontWeight="800"
-          >
-            {option.upper ? words[2] : words[2].toLowerCase()}
-          </text>
-        </g>
-      )}
-    </svg>
-  );
 }
 
 function ClipCardView({
@@ -222,6 +160,9 @@ function ClipCardView({
   const [schedulePlatform, setSchedulePlatform] = useState<Platform | "both">("youtube");
   const [scheduleTime, setScheduleTime] = useState<string>(defaultScheduleIso);
   const [scheduling, setScheduling] = useState(false);
+  const [schedulingProgress, setSchedulingProgress] = useState(0);
+  const [schedulingStatusText, setSchedulingStatusText] = useState("");
+  const [scheduleError, setScheduleError] = useState("");
   const [scheduleState, setScheduleState] = useState(clip.schedule);
 
   const [analytics, setAnalytics] = useState(clip.analytics);
@@ -369,16 +310,34 @@ function ClipCardView({
     e.preventDefault();
     if (!scheduleTime) return;
     setScheduling(true);
+    setScheduleError("");
+    setSchedulingProgress(5);
+    setSchedulingStatusText("Preparing schedule…");
     try {
       const scheduledUtc = new Date(scheduleTime).toISOString();
-      const res = await scheduleClip(jobId, clip.id, schedulePlatform, scheduledUtc);
+      const res = await scheduleClip(
+        jobId,
+        clip.id,
+        schedulePlatform,
+        scheduledUtc,
+        (progress, stage) => {
+          setSchedulingProgress(progress);
+          setSchedulingStatusText(stage);
+        },
+      );
       const updated = res.clips.find((item) => item.id === clip.id);
       setScheduleState(updated?.schedule);
-      setShowScheduleForm(false);
+      setSchedulingProgress(100);
+      setSchedulingStatusText("Scheduled successfully!");
       toast({ body: "Clip added to publishing queue.", uniqueID: `schedule-${clip.id}` });
+      setTimeout(() => {
+        setShowScheduleForm(false);
+        setScheduling(false);
+        setSchedulingProgress(0);
+        setSchedulingStatusText("");
+      }, 700);
     } catch (err) {
-      setPublishError(err instanceof Error ? err.message : "Scheduling failed.");
-    } finally {
+      setScheduleError(err instanceof Error ? err.message : "Scheduling failed.");
       setScheduling(false);
     }
   }
@@ -496,6 +455,8 @@ function ClipCardView({
     (clip.template || "none") !== template ||
     timesChanged ||
     templateAuthorChanged;
+  const dfSettings = clip.dualFocusSettings;
+  const isDualFocus = Boolean(dfSettings);
   const effectiveTab: ClipTab =
     activeTab === "publish" && (!hasVideo || !clip.seo) ? "trim" : activeTab;
 
@@ -537,14 +498,24 @@ function ClipCardView({
         <HStack gap={2} align="center" wrap="wrap">
           {clip.hook ? <Badge label={`Hook: "${clip.hook}"`} variant="info" /> : null}
           <Text type="code" size="2xs" color="secondary">
-            {[
-              clip.captionStyle,
-              clip.hookOverlay !== false ? "Hook overlay" : null,
-              clip.loudnorm !== false ? "-14 LUFS" : null,
-              clip.progressBar ? "Progress bar" : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {isDualFocus && dfSettings
+              ? [
+                  "Dual Focus 9:16",
+                  formatDualFocusLayout(dfSettings.composition.layout),
+                  `${dfSettings.output.width}×${dfSettings.output.height}`,
+                  dfSettings.output.fit,
+                  clip.loudnorm !== false ? "-14 LUFS" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : [
+                  clip.captionStyle,
+                  clip.hookOverlay !== false ? "Hook overlay" : null,
+                  clip.loudnorm !== false ? "-14 LUFS" : null,
+                  clip.progressBar ? "Progress bar" : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
           </Text>
         </HStack>
 
@@ -624,16 +595,103 @@ function ClipCardView({
           size="sm"
           hasDivider
         >
-          <Tab value="trim" label="Trim & Style" icon={<Icon icon={SlidersGlyph} />} />
+          <Tab
+            value="trim"
+            label={isDualFocus ? "Dual Focus" : "Trim & Style"}
+            icon={<Icon icon={SlidersGlyph} />}
+          />
           <Tab value="copy" label="Copy & A/B" icon={<Icon icon={SparklesGlyph} />} />
           {hasVideo && clip.seo ? (
             <Tab value="publish" label="Publish" icon={<Icon icon={PlayGlyph} />} />
           ) : null}
         </TabList>
 
-        {/* Tab 1: Trim & Style */}
+        {/* Tab 1: Dual Focus summary OR single-stream Trim & Style */}
         {effectiveTab === "trim" ? (
-          <VStack gap={4}>
+          isDualFocus && dfSettings ? (
+            <VStack gap={4}>
+              <Card padding={4} variant="muted">
+                <VStack gap={3}>
+                  <Text type="label" color="accent">
+                    DUAL FOCUS COMPOSITION
+                  </Text>
+                  <MetadataList
+                    title="Dual Focus settings"
+                    orientation="horizontal"
+                    label={{ position: "top" }}
+                  >
+                    <MetadataListItem label="Layout">
+                      <Text type="supporting">
+                        {formatDualFocusLayout(dfSettings.composition.layout)}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Primary panel">
+                      <Text type="supporting">
+                        {dfSettings.composition.primaryRegion === "a"
+                          ? `A · ${dfSettings.regions.a.label}`
+                          : `B · ${dfSettings.regions.b.label}`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Output">
+                      <Text type="code" size="2xs">
+                        {`${dfSettings.output.width} × ${dfSettings.output.height} (${dfSettings.output.fit})`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Background">
+                      <Text type="supporting">
+                        {dfSettings.composition.background.type === "blurred"
+                          ? "Blurred source"
+                          : `Solid (${dfSettings.composition.background.color})`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Region A">
+                      <Text type="code" size="2xs">
+                        {`${dfSettings.regions.a.label} (${Math.round(dfSettings.regions.a.width * 100)}% × ${Math.round(dfSettings.regions.a.height * 100)}%)`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Region B">
+                      <Text type="code" size="2xs">
+                        {`${dfSettings.regions.b.label} (${Math.round(dfSettings.regions.b.width * 100)}% × ${Math.round(dfSettings.regions.b.height * 100)}%)`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Time range">
+                      <Text type="code" size="2xs">
+                        {dfSettings.trim
+                          ? `${formatTimecode(dfSettings.trim.start)} – ${formatTimecode(dfSettings.trim.end)}`
+                          : `${formatTimecode(clip.start)} – ${formatTimecode(clip.end)}`}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Captions">
+                      <Text type="supporting">
+                        {clip.captionStyle
+                          ? CAPTION_STYLE_OPTIONS.find((opt) => opt.key === clip.captionStyle)?.label || clip.captionStyle
+                          : "Off"}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Social card">
+                      <Text type="supporting">
+                        {clip.template && clip.template !== "none" ? clip.template.toUpperCase() : "Clean 9:16"}
+                      </Text>
+                    </MetadataListItem>
+                  </MetadataList>
+                  <Text type="supporting" size="sm" color="secondary">
+                    This clip was composited with Dual Focus Crop. Single-stream trim and template re-rendering are disabled to protect the two-region layout.
+                  </Text>
+                </VStack>
+              </Card>
+
+              <HStack gap={3} align="center" wrap="wrap">
+                <Button
+                  label="Open in Dual Focus Editor"
+                  href={`/dual-focus?jobId=${encodeURIComponent(jobId)}`}
+                  variant="primary"
+                  size="sm"
+                  icon={<Icon icon={SlidersGlyph} />}
+                />
+              </HStack>
+            </VStack>
+          ) : (
+            <VStack gap={4}>
             <Grid columns={{ minWidth: 140, max: 2 }} gap={3}>
               <NumberInput
                 label="Start (sec)"
@@ -751,6 +809,7 @@ function ClipCardView({
               ) : null}
             </HStack>
           </VStack>
+          )
         ) : null}
 
         {/* Tab 2: Copy & A/B Title Variants */}
@@ -1065,13 +1124,21 @@ function ClipCardView({
               <Card padding={4} variant="muted">
                 <form onSubmit={handleScheduleSubmit}>
                   <VStack gap={3}>
-                    <Text type="label" color="accent">
-                      QUEUE SCHEDULER
-                    </Text>
+                    <HStack justify="between" align="center">
+                      <Text type="label" color="accent">
+                        QUEUE SCHEDULER
+                      </Text>
+                      {scheduling ? (
+                        <Text type="supporting" color="secondary">
+                          {schedulingProgress}%
+                        </Text>
+                      ) : null}
+                    </HStack>
                     <Selector
                       label="Target platform"
                       value={schedulePlatform}
                       onChange={(v) => setSchedulePlatform(v as Platform | "both")}
+                      isDisabled={scheduling}
                       options={[
                         { value: "youtube", label: "YouTube Shorts" },
                         { value: "instagram", label: "Instagram Reels" },
@@ -1083,15 +1150,47 @@ function ClipCardView({
                       label="Publish date & time"
                       value={scheduleTime as ISODateTimeString}
                       onChange={(val) => setScheduleTime(val ?? "")}
+                      isDisabled={scheduling}
                       isRequired
                       width="100%"
                     />
+
+                    {scheduling ? (
+                      <VStack gap={2}>
+                        <ProgressBar
+                          label={schedulingStatusText || "Scheduling clip…"}
+                          value={Math.max(5, schedulingProgress)}
+                          max={100}
+                          hasValueLabel
+                          variant="accent"
+                        />
+                        <Text type="supporting" color="secondary">
+                          {schedulingStatusText || "Uploading finished clip to cloud storage…"}
+                        </Text>
+                      </VStack>
+                    ) : null}
+
+                    {scheduleError ? (
+                      <Banner
+                        status="error"
+                        title="Scheduling failed"
+                        description={scheduleError}
+                        isDismissable
+                        onDismiss={() => setScheduleError("")}
+                      />
+                    ) : null}
+
                     <Button
                       type="submit"
-                      label={scheduling ? "Scheduling…" : "Confirm schedule"}
+                      label={
+                        scheduling
+                          ? `${schedulingProgress}% · Scheduling…`
+                          : "Schedule now"
+                      }
                       variant="primary"
                       size="sm"
                       isLoading={scheduling}
+                      isDisabled={scheduling}
                     />
                   </VStack>
                 </form>

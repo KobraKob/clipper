@@ -1,10 +1,27 @@
-import { spawn } from "child_process";
+import { execFile, spawn } from "child_process";
 import { openSync, closeSync, promises as fs } from "fs";
 import path from "path";
+import { promisify } from "util";
+import { validateDualFocusSettings, type DualFocusCropSettings } from "./dualFocusSchema";
 import { hydrateJob } from "./pipeline";
-import type { Clip, CreateJobInput, Job, JobView, Platform, ProgressInfo } from "./types";
+import type {
+  Clip,
+  CreateDualFocusJobInput,
+  CreateJobInput,
+  DualFocusRenderMode,
+  DualFocusSourceOption,
+  Job,
+  JobView,
+  Platform,
+  ProgressInfo,
+  Provider,
+  SocialTemplate,
+  VideoEncoder,
+} from "./types";
 import { normalizeTitleVariants } from "./titleVariants";
 import { readLogTail } from "./logTail";
+
+const execFileAsync = promisify(execFile);
 
 const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), ".data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
@@ -105,6 +122,151 @@ async function validateUploadedSoundtrack(filePath: string): Promise<string> {
   }
 }
 
+type RenderOptionInput = {
+  provider?: string;
+  captions?: boolean;
+  captionStyle?: string;
+  template?: string;
+  templateDisplayName?: string;
+  templateHandle?: string;
+  videoEncoder?: string;
+  trimSilence?: boolean;
+  hookOverlay?: boolean;
+  progressBar?: boolean;
+  loudnorm?: boolean;
+  soundtrackPath?: string;
+  soundtrackVolume?: number;
+  soundtrackMode?: "auto" | "manual";
+  soundtrackStart?: number;
+  soundtrackEnd?: number;
+  soundtrackOverflow?: "trim" | "loop";
+};
+
+type NormalizedRenderOptions = {
+  provider: Provider;
+  captions: boolean;
+  captionStyle: string;
+  template: SocialTemplate;
+  templateDisplayName: string;
+  templateHandle: string;
+  videoEncoder: VideoEncoder;
+  trimSilence: boolean;
+  hookOverlay: boolean;
+  progressBar: boolean;
+  loudnorm: boolean;
+  soundtrackPath?: string;
+  soundtrackVolume: number;
+  soundtrackMode: "auto" | "manual";
+  soundtrackStart: number;
+  soundtrackEnd?: number;
+  soundtrackOverflow: "trim" | "loop";
+};
+
+async function normalizeRenderOptions(
+  input: RenderOptionInput,
+  defaults: { defaultCaptions: boolean; defaultHookOverlay: boolean; strictEnums?: boolean; requireSoundtrackEndForManual?: boolean },
+): Promise<NormalizedRenderOptions> {
+  const soundtrackPath = input.soundtrackPath?.trim()
+    ? await validateUploadedSoundtrack(input.soundtrackPath.trim())
+    : undefined;
+  const soundtrackMode = input.soundtrackMode === "manual" ? "manual" : "auto";
+  if (soundtrackPath && soundtrackMode === "manual" && input.soundtrackOverflow !== "trim" && input.soundtrackOverflow !== "loop") {
+    throw new Error("Choose whether manual soundtrack sections should be trimmed or looped.");
+  }
+
+  const rawStart = Number(input.soundtrackStart);
+  const soundtrackStart = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+  const rawEnd = Number(input.soundtrackEnd);
+  const soundtrackEnd = input.soundtrackEnd !== undefined && Number.isFinite(rawEnd) ? Math.max(0, rawEnd) : undefined;
+  if (
+    defaults.requireSoundtrackEndForManual &&
+    soundtrackPath &&
+    soundtrackMode === "manual" &&
+    (soundtrackEnd === undefined || soundtrackEnd <= soundtrackStart)
+  ) {
+    throw new Error("Manual soundtrack selection requires an end time greater than the start time.");
+  }
+
+  let template: SocialTemplate = "none";
+  if (input.template !== undefined) {
+    if (ALLOWED_SOCIAL_TEMPLATES.has(input.template)) {
+      template = input.template as SocialTemplate;
+    } else if (defaults.strictEnums) {
+      throw new Error("Choose a supported social template.");
+    }
+  }
+
+  const templateDisplayName = String(input.templateDisplayName || "Your Name").trim().slice(0, 40) || "Your Name";
+  const requestedHandle = String(input.templateHandle || "@yourhandle").replace(/\s+/g, "").slice(0, 32) || "@yourhandle";
+  const templateHandle = requestedHandle.startsWith("@") ? requestedHandle : `@${requestedHandle.replace(/^@+/, "")}`;
+
+  const requestedVolume = Number(input.soundtrackVolume ?? 0.18);
+  const soundtrackVolume = Number.isFinite(requestedVolume) ? Math.min(0.4, Math.max(0.05, requestedVolume)) : 0.18;
+
+  const validEncoders = new Set(["auto", "h264_nvenc", "libx264", "h264_qsv"]);
+  const videoEncoder: VideoEncoder =
+    input.videoEncoder && validEncoders.has(input.videoEncoder)
+      ? (input.videoEncoder as VideoEncoder)
+      : "auto";
+
+  let captionStyle = "bold_pop";
+  if (input.captionStyle !== undefined && input.captionStyle !== "") {
+    if (defaults.strictEnums && !ALLOWED_CAPTION_STYLES.has(input.captionStyle)) {
+      throw new Error("Choose a supported caption style.");
+    }
+    if (/^[a-z_]{2,30}$/.test(input.captionStyle)) {
+      captionStyle = input.captionStyle;
+    }
+  }
+
+  const provider: Provider =
+    input.provider === "groq" ? "groq" : input.provider === "openrouter" ? "openrouter" : "local";
+
+  return {
+    provider,
+    captions: input.captions !== undefined ? Boolean(input.captions) : defaults.defaultCaptions,
+    captionStyle,
+    template,
+    templateDisplayName,
+    templateHandle,
+    videoEncoder,
+    trimSilence: Boolean(input.trimSilence),
+    hookOverlay: input.hookOverlay !== undefined ? Boolean(input.hookOverlay) : defaults.defaultHookOverlay,
+    progressBar: Boolean(input.progressBar),
+    loudnorm: input.loudnorm !== false,
+    soundtrackPath,
+    soundtrackVolume,
+    soundtrackMode,
+    soundtrackStart,
+    soundtrackEnd,
+    soundtrackOverflow: input.soundtrackOverflow === "loop" ? "loop" : "trim",
+  };
+}
+
+function appendCommonRenderArgs(args: string[], job: Job): void {
+  args.push("--caption-style", job.captionStyle || "bold_pop");
+  args.push("--template", job.template || "none");
+  args.push("--template-name", job.templateDisplayName || "Your Name");
+  args.push("--template-handle", job.templateHandle || "@yourhandle");
+  args.push(job.captions ? "--captions" : "--no-captions");
+  if (job.videoEncoder && job.videoEncoder !== "auto") {
+    args.push("--encoder", job.videoEncoder);
+  }
+  args.push(job.hookOverlay === false ? "--no-hook-overlay" : "--hook-overlay");
+  args.push(job.progressBar ? "--progress-bar" : "--no-progress-bar");
+  args.push(job.loudnorm === false ? "--no-loudnorm" : "--loudnorm");
+  if (job.soundtrackPath) {
+    args.push("--soundtrack", job.soundtrackPath);
+    args.push("--soundtrack-volume", String(job.soundtrackVolume ?? 0.18));
+    args.push("--soundtrack-mode", job.soundtrackMode || "auto");
+    if (job.soundtrackMode === "manual") {
+      args.push("--soundtrack-start", String(job.soundtrackStart ?? 0));
+      args.push("--soundtrack-end", String(job.soundtrackEnd ?? 0));
+      args.push("--soundtrack-overflow", job.soundtrackOverflow || "trim");
+    }
+  }
+}
+
 async function readJobs(): Promise<Job[]> {
   try {
     const raw = await fs.readFile(DATA_FILE, "utf8");
@@ -136,7 +298,23 @@ async function writeJobs(jobs: Job[]): Promise<void> {
     `jobs.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`,
   );
   await fs.writeFile(tempFile, JSON.stringify(jobs, null, 2), "utf8");
-  await fs.rename(tempFile, DATA_FILE);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await fs.rename(tempFile, DATA_FILE);
+      return;
+    } catch (error) {
+      const code =
+        error && typeof error === "object" && "code" in error
+          ? (error as NodeJS.ErrnoException).code
+          : "";
+      if ((code === "EBUSY" || code === "EPERM") && attempt < 4) {
+        await new Promise((resolve) => setTimeout(resolve, 35 * (attempt + 1)));
+        continue;
+      }
+      await fs.unlink(tempFile).catch(() => undefined);
+      throw error;
+    }
+  }
 }
 
 async function readProgress(jobId: string): Promise<ProgressInfo | undefined> {
@@ -297,6 +475,7 @@ function mapManifestClips(manifest: any): Clip[] {
       titleVariants,
       selectedTitleVariant,
       seo: c.seo,
+      dualFocusSettings: c.dual_focus_settings,
       publish: c.publish || {},
       schedule: c.schedule,
       analytics: c.analytics,
@@ -341,32 +520,13 @@ async function spawnClipperProcess(job: Job): Promise<void> {
       workDir,
       "--outdir",
       outDir,
+      "--layout",
+      job.layout || "fill",
     ];
 
-    args.push("--caption-style", job.captionStyle || "bold_pop");
-    args.push("--layout", job.layout || "fill");
-    args.push("--template", job.template || "none");
-    args.push("--template-name", job.templateDisplayName || "Your Name");
-    args.push("--template-handle", job.templateHandle || "@yourhandle");
     if (!job.vertical) args.push("--no-vertical");
-    if (!job.captions) args.push("--no-captions");
-    if (job.videoEncoder && job.videoEncoder !== "auto") {
-      args.push("--encoder", job.videoEncoder);
-    }
     if (job.trimSilence) args.push("--trim-silence");
-    if (job.hookOverlay === false) args.push("--no-hook-overlay");
-    if (job.progressBar) args.push("--progress-bar");
-    if (job.loudnorm === false) args.push("--no-loudnorm");
-    if (job.soundtrackPath) {
-      args.push("--soundtrack", job.soundtrackPath);
-      args.push("--soundtrack-volume", String(job.soundtrackVolume ?? 0.18));
-      args.push("--soundtrack-mode", job.soundtrackMode || "auto");
-      if (job.soundtrackMode === "manual") {
-        args.push("--soundtrack-start", String(job.soundtrackStart ?? 0));
-        args.push("--soundtrack-end", String(job.soundtrackEnd ?? 0));
-        args.push("--soundtrack-overflow", job.soundtrackOverflow || "trim");
-      }
-    }
+    appendCommonRenderArgs(args, job);
 
     let spawnFailed = false;
     const child = spawn(/*turbopackIgnore: true*/ PYTHON, args, {
@@ -675,49 +835,39 @@ export async function createJob(input: CreateJobInput): Promise<JobView> {
   if (!isUrl) source = await validateUploadedVideoPath(source);
 
   const clipCount = Math.min(10, Math.max(1, Math.round(input.clipCount) || 5));
-  const soundtrackPath = input.soundtrackPath?.trim() ? await validateUploadedSoundtrack(input.soundtrackPath.trim()) : undefined;
-  if (soundtrackPath && input.soundtrackMode === "manual" && input.soundtrackOverflow !== "trim" && input.soundtrackOverflow !== "loop") {
-    throw new Error("Choose whether manual soundtrack sections should be trimmed or looped.");
-  }
-  const template = input.template && ALLOWED_SOCIAL_TEMPLATES.has(input.template) ? input.template : "none";
-  if (template !== "none" && !input.vertical) {
+  const opts = await normalizeRenderOptions(input, {
+    defaultCaptions: false,
+    defaultHookOverlay: true,
+  });
+  if (opts.template !== "none" && !input.vertical) {
     throw new Error("Social media templates require Vertical 9:16 to be enabled.");
   }
-  const templateDisplayName = String(input.templateDisplayName || "Your Name").trim().slice(0, 40) || "Your Name";
-  const requestedHandle = String(input.templateHandle || "@yourhandle").replace(/\s+/g, "").slice(0, 32) || "@yourhandle";
-  const templateHandle = requestedHandle.startsWith("@") ? requestedHandle : `@${requestedHandle.replace(/^@+/, "")}`;
-  const requestedSoundtrackVolume = Number(input.soundtrackVolume ?? 0.18);
-  const soundtrackVolume = Number.isFinite(requestedSoundtrackVolume) ? Math.min(0.4, Math.max(0.05, requestedSoundtrackVolume)) : 0.18;
   const now = Date.now();
-  const validEncoders = new Set(["auto", "h264_nvenc", "libx264", "h264_qsv"]);
-  const videoEncoder = (input.videoEncoder && validEncoders.has(input.videoEncoder))
-    ? input.videoEncoder
-    : "auto";
 
   const job: Job = {
     id: `job-${now.toString(36)}-${Math.floor(Math.random() * 1000).toString(36)}`,
     source,
     sourceKind: isUrl ? "url" : "file",
     clipCount,
-    provider: input.provider === "groq" ? "groq" : input.provider === "openrouter" ? "openrouter" : "local",
+    provider: opts.provider,
     vertical: Boolean(input.vertical),
-    captions: Boolean(input.captions),
-    captionStyle: /^[a-z_]{2,30}$/.test(input.captionStyle || "") ? (input.captionStyle as string) : "bold_pop",
+    captions: opts.captions,
+    captionStyle: opts.captionStyle,
     layout: input.layout === "fit_blur" ? "fit_blur" : input.layout === "split_screen" ? "split_screen" : "fill",
-    template,
-    templateDisplayName,
-    templateHandle,
-    videoEncoder,
-    trimSilence: Boolean(input.trimSilence),
-    hookOverlay: input.hookOverlay !== false,
-    progressBar: Boolean(input.progressBar),
-    loudnorm: input.loudnorm !== false,
-    soundtrackPath,
-    soundtrackVolume,
-    soundtrackMode: input.soundtrackMode === "manual" ? "manual" : "auto",
-    soundtrackStart: Number.isFinite(Number(input.soundtrackStart)) ? Math.max(0, Number(input.soundtrackStart)) : 0,
-    soundtrackEnd: Number.isFinite(Number(input.soundtrackEnd)) ? Math.max(0, Number(input.soundtrackEnd)) : undefined,
-    soundtrackOverflow: input.soundtrackOverflow === "loop" ? "loop" : "trim",
+    template: opts.template,
+    templateDisplayName: opts.templateDisplayName,
+    templateHandle: opts.templateHandle,
+    videoEncoder: opts.videoEncoder,
+    trimSilence: opts.trimSilence,
+    hookOverlay: opts.hookOverlay,
+    progressBar: opts.progressBar,
+    loudnorm: opts.loudnorm,
+    soundtrackPath: opts.soundtrackPath,
+    soundtrackVolume: opts.soundtrackVolume,
+    soundtrackMode: opts.soundtrackMode,
+    soundtrackStart: opts.soundtrackStart,
+    soundtrackEnd: opts.soundtrackEnd,
+    soundtrackOverflow: opts.soundtrackOverflow,
     createdAt: now,
     startedAt: now,
     status: "running",
@@ -743,15 +893,19 @@ export async function createJob(input: CreateJobInput): Promise<JobView> {
 
 export async function deleteJob(id: string): Promise<boolean> {
   return runForJob(id, async () => {
-  const deletedJob = await storeMutex.runExclusive(async () => {
+  const deletedResult = await storeMutex.runExclusive(async () => {
     const jobs = await readJobs();
     const index = jobs.findIndex((job) => job.id === id);
     if (index === -1) return null;
     const [job] = jobs.splice(index, 1);
+    const sourceStillInUse =
+      job.sourceKind === "file" &&
+      jobs.some((other) => other.sourceKind === "file" && other.source === job.source);
     await writeJobs(jobs);
-    return job;
+    return { job, sourceStillInUse };
   });
-  if (!deletedJob) return false;
+  if (!deletedResult) return false;
+  const { job: deletedJob, sourceStillInUse } = deletedResult;
 
   const workDir = await resolveWorkDir(id);
   const outDir = await resolveOutDir(id);
@@ -761,7 +915,7 @@ export async function deleteJob(id: string): Promise<boolean> {
     fs.rm(outDir, { recursive: true, force: true }),
     fs.unlink(progressFile),
   ];
-  if (deletedJob.sourceKind === "file") {
+  if (deletedJob.sourceKind === "file" && !sourceStillInUse) {
     cleanup.push(
       validateUploadedVideoPath(deletedJob.source)
         .then((safePath) => fs.unlink(safePath))
@@ -904,6 +1058,10 @@ export async function rerenderClip(
     if (!job) throw new Error("Job not found.");
     const rank = Number(clipId.replace("clip-", ""));
     if (!/^clip-\d+$/.test(clipId) || !Number.isInteger(rank) || rank < 1) throw new Error("Invalid clip id.");
+    const targetClip = job.clips.find((item) => item.id === clipId);
+    if (job.mode === "dual_focus" || targetClip?.dualFocusSettings) {
+      throw new Error("Dual Focus clips cannot be re-rendered with single-stream settings. Open the job in Dual Focus Crop instead.");
+    }
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) {
       throw new Error("Clip end timestamp must be greater than its start timestamp.");
     }
@@ -1342,5 +1500,610 @@ export async function selectClipThumbnailOption(
     return hydrateJob(current[i]);
   });
 }
+
+function sanitizeRenderErrorMessage(raw: string, fallback = "Dual Focus render failed."): string {
+  const scrubbed = raw
+    .replace(/[A-Za-z]:\\[^\s'"]+/g, "[file]")
+    .replace(/\/(?:[^\s/'"]+\/)+[^\s'"]*/g, "[file]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!scrubbed) return fallback;
+  return scrubbed.length > 260 ? `${scrubbed.slice(0, 257)}...` : scrubbed;
+}
+
+function isValidSafeId(id: string): boolean {
+  return /^[a-zA-Z0-9_-]{3,80}$/.test(id);
+}
+
+async function resolveContainedUploadFileByName(fileName: string): Promise<string> {
+  const cleanName = fileName.trim();
+  if (!cleanName || cleanName !== path.basename(cleanName) || cleanName.includes("..")) {
+    throw new Error("Invalid video file reference.");
+  }
+  const rootDir = await resolveRootDir();
+  const uploadsRoot = path.resolve(rootDir, "workdir", "uploads");
+  return validateUploadedVideoPath(path.join(uploadsRoot, cleanName));
+}
+
+async function resolveJobSourceVideoFile(jobId: string): Promise<{ safePath: string; job: Job } | null> {
+  if (!isValidSafeId(jobId)) return null;
+  const jobs = await readJobs();
+  const job = jobs.find((item) => item.id === jobId);
+  if (!job) return null;
+
+  if (job.sourceKind === "file") {
+    try {
+      const safeUpload = await validateUploadedVideoPath(job.source);
+      return { safePath: safeUpload, job };
+    } catch {
+      // Fall through to check job workdir source.*
+    }
+  }
+
+  const workDir = await resolveWorkDir(jobId);
+  let realWorkDir: string;
+  try {
+    const resolvedWork = path.resolve(/*turbopackIgnore: true*/ workDir);
+    realWorkDir = await fs.realpath(/*turbopackIgnore: true*/ resolvedWork);
+    if (realWorkDir !== resolvedWork) return null;
+  } catch {
+    return null;
+  }
+
+  const dirsToScan: string[] = [realWorkDir];
+  try {
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ realWorkDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.startsWith("job_")) {
+        dirsToScan.push(path.join(realWorkDir, entry.name));
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  for (const dir of dirsToScan) {
+    try {
+      const files = await fs.readdir(/*turbopackIgnore: true*/ dir, { withFileTypes: true });
+      const candidate = files.find(
+        (entry) =>
+          entry.isFile() &&
+          entry.name.startsWith("source.") &&
+          ALLOWED_VIDEO_EXTS.has(path.extname(entry.name).toLowerCase()),
+      );
+      if (candidate) {
+        const realCandidate = await fs.realpath(path.join(dir, candidate.name));
+        const rel = path.relative(realWorkDir, realCandidate);
+        if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+          return { safePath: realCandidate, job };
+        }
+      }
+    } catch {
+      // try next dir
+    }
+  }
+  return null;
+}
+
+export async function resolveDualFocusMediaFile(params: {
+  sourceType?: "upload" | "job";
+  fileName?: string;
+  jobId?: string;
+  videoId?: string;
+}): Promise<{ safePath: string; label: string; sourceKind: "file" | "url"; job?: Job }> {
+  if (params.videoId && !params.fileName && !params.jobId) {
+    const asJob = await resolveJobSourceVideoFile(params.videoId);
+    if (asJob) {
+      return {
+        safePath: asJob.safePath,
+        label: path.basename(asJob.safePath),
+        sourceKind: asJob.job.sourceKind,
+        job: asJob.job,
+      };
+    }
+    const safePath = await resolveContainedUploadFileByName(params.videoId);
+    return {
+      safePath,
+      label: path.basename(safePath).replace(/^\d+_[0-9a-f-]+_/i, ""),
+      sourceKind: "file",
+    };
+  }
+
+  if (params.sourceType === "upload" || (params.fileName && params.sourceType !== "job")) {
+    if (!params.fileName) throw new Error("Missing upload fileName.");
+    const safePath = await resolveContainedUploadFileByName(params.fileName);
+    return {
+      safePath,
+      label: path.basename(safePath).replace(/^\d+_[0-9a-f-]+_/i, ""),
+      sourceKind: "file",
+    };
+  }
+
+  if (params.sourceType === "job" || params.jobId) {
+    if (!params.jobId) throw new Error("Missing jobId.");
+    const found = await resolveJobSourceVideoFile(params.jobId);
+    if (!found) {
+      throw new Error("Source video for the selected job is unavailable on disk.");
+    }
+    return {
+      safePath: found.safePath,
+      label: path.basename(found.safePath),
+      sourceKind: found.job.sourceKind,
+      job: found.job,
+    };
+  }
+
+  throw new Error("Specify an uploaded video or an existing job source.");
+}
+
+export async function listDualFocusSources(): Promise<DualFocusSourceOption[]> {
+  const options: DualFocusSourceOption[] = [];
+  const rootDir = await resolveRootDir();
+  const uploadsDir = path.resolve(rootDir, "workdir", "uploads");
+
+  try {
+    const realUploads = await fs.realpath(uploadsDir);
+    if (realUploads === uploadsDir) {
+      const entries = await fs.readdir(/*turbopackIgnore: true*/ realUploads, { withFileTypes: true });
+      const uploadStats = await Promise.all(
+        entries
+          .filter(
+            (entry) =>
+              entry.isFile() && ALLOWED_VIDEO_EXTS.has(path.extname(entry.name).toLowerCase()),
+          )
+          .map(async (entry) => {
+            const stat = await fs.stat(path.join(realUploads, entry.name)).catch(() => null);
+            return stat
+              ? {
+                  id: `upload:${entry.name}`,
+                  kind: "upload" as const,
+                  fileName: entry.name,
+                  label: entry.name.replace(/^\d+_[0-9a-f-]+_/i, ""),
+                  sizeBytes: stat.size,
+                  updatedAt: Math.round(stat.mtimeMs),
+                }
+              : null;
+          }),
+      );
+      for (const item of uploadStats) {
+        if (item) options.push(item);
+      }
+    }
+  } catch {
+    // Uploads dir may not exist yet
+  }
+
+  const jobs = await readJobs();
+  const jobCandidates = await Promise.all(
+    jobs.slice(0, 40).map(async (job) => {
+      const found = await resolveJobSourceVideoFile(job.id);
+      if (!found) return null;
+      const baseLabel =
+        job.sourceKind === "file"
+          ? path.basename(job.source).replace(/^\d+_[0-9a-f-]+_/i, "")
+          : job.source;
+      return {
+        id: `job:${job.id}`,
+        kind: "job" as const,
+        jobId: job.id,
+        label: `${baseLabel} (Job ${job.id.slice(-6)})`,
+        updatedAt: job.createdAt,
+        dualFocusSettings: job.dualFocusSettings,
+      } satisfies DualFocusSourceOption;
+    }),
+  );
+
+  for (const item of jobCandidates) {
+    if (item) options.push(item);
+  }
+
+  return options.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+async function probeDualFocusVideoDisplay(
+  filePath: string,
+): Promise<{ width: number; height: number; duration: number } | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=width,height,duration:stream_tags=rotate:stream_side_data=rotation:format=duration",
+        "-of",
+        "json",
+        filePath,
+      ],
+      { timeout: 15_000 },
+    );
+    const parsed = JSON.parse(stdout || "{}") as {
+      streams?: Array<{
+        width?: number;
+        height?: number;
+        duration?: string | number;
+        tags?: { rotate?: string | number };
+        side_data_list?: Array<{ rotation?: string | number }>;
+      }>;
+      format?: { duration?: string | number };
+    };
+    const stream = parsed.streams?.[0];
+    if (!stream || !stream.width || !stream.height || stream.width < 2 || stream.height < 2) {
+      throw new Error("Source file does not contain a valid video stream.");
+    }
+
+    let rotation = 0;
+    if (stream.tags?.rotate !== undefined) {
+      const parsedRot = Number(stream.tags.rotate);
+      if (Number.isFinite(parsedRot)) rotation = Math.round(parsedRot);
+    }
+    if (rotation === 0 && Array.isArray(stream.side_data_list)) {
+      for (const sd of stream.side_data_list) {
+        if (sd?.rotation !== undefined) {
+          const parsedRot = Number(sd.rotation);
+          if (Number.isFinite(parsedRot)) {
+            rotation = Math.round(parsedRot);
+            break;
+          }
+        }
+      }
+    }
+    const rotMod = Math.abs(rotation) % 360;
+    const width = rotMod === 90 || rotMod === 270 ? stream.height : stream.width;
+    const height = rotMod === 90 || rotMod === 270 ? stream.width : stream.height;
+
+    const rawDur = Number(parsed.format?.duration ?? stream.duration ?? 0);
+    const duration = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+    return { width, height, duration };
+  } catch (error) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    ) {
+      return null;
+    }
+    if (error instanceof Error && /valid video stream/.test(error.message)) {
+      throw error;
+    }
+    const stderr =
+      error && typeof error === "object" && "stderr" in error
+        ? String((error as { stderr?: unknown }).stderr || "")
+        : "";
+    if (/moov atom not found/i.test(stderr)) {
+      throw new Error(
+        "The uploaded video file appears incomplete or truncated (missing moov metadata). Please re-upload the video and try again.",
+      );
+    }
+    throw new Error("Source video could not be inspected or appears corrupt.");
+  }
+}
+
+async function spawnDualFocusProcess(
+  job: Job,
+  safeSourcePath: string,
+  settingsSnapshot: DualFocusCropSettings,
+): Promise<void> {
+  let logFd: number | null = null;
+  const closeLog = () => {
+    if (logFd === null) return;
+    try {
+      closeSync(logFd);
+    } catch {
+      // Ignore close race
+    } finally {
+      logFd = null;
+    }
+  };
+
+  try {
+    const rootDir = await resolveRootDir();
+    const workDir = await resolveWorkDir(job.id);
+    const outDir = await resolveOutDir(job.id);
+    await fs.mkdir(workDir, { recursive: true });
+    await fs.mkdir(outDir, { recursive: true });
+
+    const settingsFile = path.join(workDir, "dual_focus_settings.json");
+    await fs.writeFile(settingsFile, JSON.stringify(settingsSnapshot, null, 2), "utf8");
+
+    const logFile = path.join(workDir, "clipper.log");
+    logFd = openSync(logFile, "w");
+    const childLogFd = logFd;
+
+    const args =
+      job.renderMode === "ai_clips"
+        ? [
+            "-m",
+            "clipper.cli",
+            "run",
+            safeSourcePath,
+            "-n",
+            String(job.clipCount),
+            "-p",
+            job.provider,
+            "--workdir",
+            workDir,
+            "--outdir",
+            outDir,
+            "--layout",
+            "dual_focus",
+            "--dual-focus-settings",
+            settingsFile,
+            ...(job.trimSilence ? ["--trim-silence"] : []),
+          ]
+        : [
+            "-m",
+            "clipper.cli",
+            "dual-focus",
+            safeSourcePath,
+            "--settings-file",
+            settingsFile,
+            "--job-id",
+            job.id,
+            "--workdir",
+            workDir,
+            "--outdir",
+            outDir,
+            "-p",
+            job.provider,
+          ];
+    appendCommonRenderArgs(args, job);
+
+    let spawnFailed = false;
+    const child = spawn(/*turbopackIgnore: true*/ PYTHON, args, {
+      cwd: rootDir,
+      stdio: ["ignore", childLogFd, childLogFd],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        PYTHONIOENCODING: "utf-8",
+        PYTHONUTF8: "1",
+      },
+    });
+
+    child.on("error", async (error) => {
+      spawnFailed = true;
+      closeLog();
+      await storeMutex.runExclusive(async () => {
+        const currentJobs = await readJobs();
+        const idx = currentJobs.findIndex((j) => j.id === job.id);
+        if (idx === -1 || currentJobs[idx].status === "done") return;
+        currentJobs[idx].status = "error";
+        currentJobs[idx].error = sanitizeRenderErrorMessage(
+          `Could not start Dual Focus renderer: ${error.message}`,
+        );
+        await writeJobs(currentJobs);
+      });
+    });
+
+    child.on("close", async (code) => {
+      closeLog();
+      if (spawnFailed) return;
+
+      await storeMutex.runExclusive(async () => {
+        let manifest: Record<string, unknown> | null = null;
+        try {
+          const raw = await fs.readFile(path.join(outDir, "metadata.json"), "utf8");
+          manifest = JSON.parse(raw);
+        } catch {
+          manifest = null;
+        }
+
+        const currentJobs = await readJobs();
+        const idx = currentJobs.findIndex((j) => j.id === job.id);
+        if (idx === -1) return;
+
+        if (manifest && Array.isArray(manifest.clips) && manifest.clips.length > 0) {
+          currentJobs[idx].status = "done";
+          currentJobs[idx].clips = mapManifestClips(manifest);
+          delete currentJobs[idx].error;
+          await writeJobs(currentJobs);
+          return;
+        }
+
+        if (code !== 0 && currentJobs[idx].status !== "done") {
+          let errSnippet = "";
+          try {
+            const logContent = await fs.readFile(logFile, "utf8");
+            const lines = logContent.trim().split("\n");
+            errSnippet = lines.slice(-3).join(" ").trim();
+          } catch {
+            // ignore
+          }
+          currentJobs[idx].status = "error";
+          currentJobs[idx].error = sanitizeRenderErrorMessage(
+            errSnippet || `Dual Focus render failed (exit code ${code}).`,
+          );
+          await writeJobs(currentJobs);
+        }
+      });
+    });
+
+    child.unref();
+
+    const metaFile = path.join(outDir, "metadata.json");
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts += 1;
+      if (attempts > 300) {
+        clearInterval(interval);
+        return;
+      }
+      try {
+        const raw = await fs.readFile(metaFile, "utf8");
+        const manifest = JSON.parse(raw);
+        clearInterval(interval);
+        await storeMutex.runExclusive(async () => {
+          const currentJobs = await readJobs();
+          const idx = currentJobs.findIndex((j) => j.id === job.id);
+          if (idx !== -1 && currentJobs[idx].status !== "done") {
+            currentJobs[idx].status = "done";
+            currentJobs[idx].clips = mapManifestClips(manifest);
+            delete currentJobs[idx].error;
+            await writeJobs(currentJobs);
+          }
+        });
+      } catch {
+        // Not written yet
+      }
+    }, 1500);
+    interval.unref();
+  } catch (error) {
+    closeLog();
+    const message = error instanceof Error ? error.message : "Failed to prepare Dual Focus render.";
+    await storeMutex.runExclusive(async () => {
+      const currentJobs = await readJobs();
+      const idx = currentJobs.findIndex((j) => j.id === job.id);
+      if (idx === -1 || currentJobs[idx].status === "done") return;
+      currentJobs[idx].status = "error";
+      currentJobs[idx].error = sanitizeRenderErrorMessage(message);
+      await writeJobs(currentJobs);
+    }).catch(() => undefined);
+  }
+}
+
+export async function createDualFocusJob(
+  input: CreateDualFocusJobInput & { videoId?: string },
+): Promise<{ job: JobView; deduplicated: boolean }> {
+  const resolvedSource = await resolveDualFocusMediaFile({
+    sourceType: input.sourceType,
+    fileName: input.fileName,
+    jobId: input.jobId,
+    videoId: input.videoId,
+  });
+
+  const probed = await probeDualFocusVideoDisplay(resolvedSource.safePath);
+  const validation = validateDualFocusSettings(input.settings, probed ?? undefined);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
+  const renderMode: DualFocusRenderMode = input.renderMode === "ai_clips" ? "ai_clips" : "single";
+  const clipCount =
+    renderMode === "ai_clips"
+      ? Math.min(10, Math.max(1, Math.round(Number(input.clipCount) || 5)))
+      : 1;
+
+  const idempotencyKey =
+    typeof input.idempotencyKey === "string" && input.idempotencyKey.trim()
+      ? input.idempotencyKey.trim().slice(0, 128)
+      : undefined;
+
+  const opts = await normalizeRenderOptions(input, {
+    defaultCaptions: renderMode === "ai_clips",
+    defaultHookOverlay: renderMode === "ai_clips",
+    strictEnums: true,
+    requireSoundtrackEndForManual: true,
+  });
+  const now = Date.now();
+
+  const snapshotSettings: DualFocusCropSettings = {
+    ...validation.value,
+    ...(probed
+      ? {
+          source: {
+            width: probed.width,
+            height: probed.height,
+            duration: probed.duration,
+          },
+        }
+      : validation.value.source
+        ? { source: { ...validation.value.source } }
+        : {}),
+  };
+
+  const job: Job = {
+    id: `job-${now.toString(36)}-${Math.floor(Math.random() * 1000).toString(36)}`,
+    mode: "dual_focus",
+    renderMode,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+    dualFocusSettings: snapshotSettings,
+    source:
+      resolvedSource.sourceKind === "file" &&
+      path
+        .resolve(resolvedSource.safePath)
+        .startsWith(path.resolve(await resolveRootDir(), "workdir", "uploads"))
+        ? resolvedSource.safePath
+        : resolvedSource.job?.source || resolvedSource.label,
+    sourceKind: resolvedSource.sourceKind,
+    clipCount,
+    provider: opts.provider,
+    vertical: true,
+    captions: opts.captions,
+    captionStyle: opts.captionStyle,
+    layout: "dual_focus",
+    template: opts.template,
+    templateDisplayName: opts.templateDisplayName,
+    templateHandle: opts.templateHandle,
+    videoEncoder: opts.videoEncoder,
+    trimSilence: renderMode === "ai_clips" ? opts.trimSilence : false,
+    hookOverlay: opts.hookOverlay,
+    progressBar: opts.progressBar,
+    loudnorm: opts.loudnorm,
+    soundtrackPath: opts.soundtrackPath,
+    soundtrackVolume: opts.soundtrackVolume,
+    soundtrackMode: opts.soundtrackMode,
+    soundtrackStart: opts.soundtrackStart,
+    soundtrackEnd: opts.soundtrackEnd,
+    soundtrackOverflow: opts.soundtrackOverflow,
+    createdAt: now,
+    startedAt: now,
+    status: "running",
+    clips: [],
+    progressInfo: {
+      stage: renderMode === "ai_clips" ? "ingest" : "reframe",
+      percent: 6,
+      message:
+        renderMode === "ai_clips"
+          ? `Queuing ${clipCount} AI Dual Focus 9:16 clip${clipCount === 1 ? "" : "s"}...`
+          : "Queuing Dual Focus 9:16 render...",
+    },
+  };
+
+  return storeMutex.runExclusive(async () => {
+    const jobs = await readJobs();
+    if (idempotencyKey) {
+      const existing = jobs.find((item) => item.idempotencyKey === idempotencyKey);
+      if (existing) {
+        return { job: hydrateJob(existing), deduplicated: true };
+      }
+    }
+
+    jobs.push(job);
+    await writeJobs(jobs);
+
+    void spawnDualFocusProcess(job, resolvedSource.safePath, snapshotSettings);
+
+    return { job: hydrateJob(job), deduplicated: false };
+  });
+}
+
+export async function saveJobDualFocusSettings(
+  jobId: string,
+  rawSettings: unknown,
+): Promise<JobView> {
+  const found = await resolveJobSourceVideoFile(jobId);
+  const probed = found ? await probeDualFocusVideoDisplay(found.safePath) : null;
+  const validation = validateDualFocusSettings(rawSettings, probed ?? undefined);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+
+  return storeMutex.runExclusive(async () => {
+    const jobs = await readJobs();
+    const index = jobs.findIndex((item) => item.id === jobId);
+    if (index === -1) throw new Error("Job not found.");
+    jobs[index] = {
+      ...jobs[index],
+      dualFocusSettings: validation.value,
+    };
+    await writeJobs(jobs);
+    return hydrateJob(jobs[index]);
+  });
+}
+
 
 

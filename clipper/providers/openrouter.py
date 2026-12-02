@@ -58,6 +58,7 @@ class OpenRouterLLM:
         payload = {
             "model": self.model,
             "temperature": 0.2,
+            "max_tokens": 2500,
             "response_format": {"type": "json_object"},
             "messages": [{"role": "user", "content": prompt}],
         }

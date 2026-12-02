@@ -92,6 +92,11 @@ export function SiteFrame({ children }: { children: ReactNode }) {
           <TopNavItem href="/" label="Overview" isSelected={pathname === "/"} />
           <TopNavItem href="/new" label="New Cut" isSelected={pathname === "/new"} />
           <TopNavItem
+            href="/dual-focus"
+            label="Dual Focus"
+            isSelected={pathname.startsWith("/dual-focus")}
+          />
+          <TopNavItem
             href="/library"
             label="Library"
             isSelected={pathname.startsWith("/library") || pathname.startsWith("/jobs")}
@@ -171,6 +176,9 @@ export function SiteFrame({ children }: { children: ReactNode }) {
                       </Link>
                       <Link href="/new" isStandalone size="xsm" color="secondary">
                         New Cut
+                      </Link>
+                      <Link href="/dual-focus" isStandalone size="xsm" color="secondary">
+                        Dual Focus
                       </Link>
                       <Link href="/library" isStandalone size="xsm" color="secondary">
                         Library

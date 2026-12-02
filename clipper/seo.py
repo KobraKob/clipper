@@ -1,21 +1,37 @@
 """SEO metadata generator for YouTube (Shorts & Long-form) and Instagram Reels.
 
-Implements viewer-psychology & search-aligned optimization:
-- Front-loaded, curiosity-driven titles (mobile 40-50 char threshold, complementary to thumbnails)
-- Structured descriptions: above-the-fold search snippet, detailed human overview, 0:00 chapters,
-  links/resources, and 2-3 specific niche hashtags at the very bottom
-- High-precision tags (8-15 tags, <= 350-450 chars) covering primary keyword, variations,
-  alternate phrasing, and common misspellings / phonetic variants
-- Complementary 2-4 word thumbnail hook options that never duplicate title text
+Generates video-grounded titles, title A/B variants, structured descriptions, chapters,
+niche hashtags, hidden search tags, and complementary thumbnail hooks anchored in both
+the clip transcript and the parent video context.
 """
 from __future__ import annotations
 
-from difflib import SequenceMatcher
 import logging
+import os
 import re
 from collections import Counter
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .seo_grounding import (
+    GENERIC_SPAM_TAGS,
+    TRAILING_DANGLING_WORDS,
+    WEAK_KEYWORD_WORDS,
+    VideoContext,
+    build_clean_hashtags,
+    build_deterministic_description,
+    build_deterministic_titles,
+    content_tokens,
+    expanded_tokens,
+    extract_clean_sentences,
+    extract_topic_phrases,
+    extract_video_context,
+    is_content_specific,
+    is_generic_slop,
+    is_relevant,
+    slug_hashtag,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,22 +46,12 @@ YT_NICHE_HASHTAGS_MAX = 3
 IG_CAPTION_MAX = 2200
 IG_HASHTAGS_MAX = 5
 
-# Generic spam / broad filler tags that must NEVER be injected into YouTube/IG niche hashtags or tags.
-GENERIC_SPAM_TAGS = {
-    "viral", "video", "videos", "trending", "trendingnow", "viralvideo", "explore",
-    "explorepage", "love", "foryou", "fyp", "foryoupage", "mustwatch", "dailycontent",
-    "creatorcommunity", "discover", "watchnow", "videooftheday", "contentcreator",
-    "newvideo", "sharethis", "entertainment", "learnsomething", "shortformvideo",
-    "youtube", "youtubeshorts", "instagram", "reels", "tiktok", "shorts", "reel",
-    "clip", "clips", "amazing", "crazy", "subscribe", "follow", "like", "comment",
-}
-
 _KEEP_UPPER_ACRONYMS = {
     "AI", "API", "SEO", "ROI", "ETF", "GDP", "USD", "EUR", "INR", "CPU", "GPU",
     "SQL", "USA", "UK", "TV", "CEO", "CTO", "CFO", "VC", "IRS", "DIY", "FAQ", "VS",
+    "APR", "UFC", "NBA", "NFL",
 }
 
-# Curated high-frequency tricky words -> common misspellings / phonetic variants
 _COMMON_MISSPELLINGS: Dict[str, List[str]] = {
     "algorithm": ["algoritm", "algorythm"],
     "analytics": ["analitics", "anylitics"],
@@ -97,59 +103,47 @@ _COMMON_MISSPELLINGS: Dict[str, List[str]] = {
     "ladakh": ["ladak", "ladah"],
 }
 
-SEO_PROMPT = """You are an expert YouTube & short-form SEO strategist. Generate viewer-psychology-driven metadata for THIS exact clip.
-Treat the transcript as the ground truth. Do not fabricate people, claims, numbers, credentials, or outcomes.
+SEO_PROMPT = """You are a senior YouTube & Instagram Reels editor writing metadata for ONE specific video clip.
+Ground EVERYTHING in the parent video context and exact clip transcript below. Never invent facts, people, plots, or claims not supported by the source context or transcript.
+
+Match the actual format and tone of the video (movie/trailer scene, interview, tutorial, news, gaming, finance, comedy, etc.):
+- If this is a movie/trailer/story clip, name the movie/show/character/event and describe the actual moment or line. Do NOT write self-help essays or "practical takeaways".
+- If this is an educational/finance/tech clip, state the exact mechanism, number, or lesson from the transcript.
+
+STRICTLY FORBIDDEN clichés & slop:
+- NEVER write "What Nobody Tells You", "The Hidden Mistake", "How X Impacts You", "Why Does X Matter Today", "X Really Works", "X Changes Everything", "Rules You Must Know", "Key Breakdown", "Here is what actually matters", "practical takeaways you can apply right away", "sparking a fresh perspective", or "Subscribe for daily insights".
+- NEVER use generic spam hashtags (#viral, #trending, #fyp, #video, #shorts, #explore, #love) or filler/profanity hashtags (#HolyCrap, #PutAside, #QuestionAbout).
 
 Rules:
-1. primary_keyword: 2-4 word search phrase grounded in the clip's core topic.
-2. youtube_title: {title_range} chars. Front-load the primary keyword/hook in the first 40-50 chars so mobile doesn't cut it off. Open a curiosity gap, define stakes, or use specific numbers without deceptive clickbait. NO ALL CAPS, NO !!!/???, NO hashtags.
-3. title_variants: 3 distinct transcript-grounded titles ("direct", "curiosity", "question"). None may repeat thumbnail_hooks verbatim.
-4. thumbnail_hooks: 3 short, complementary 2-4 word text overlays for thumbnails (Option A emotion/result, Option B contrast/stakes, Option C mystery/proof). Must NOT duplicate words/phrases from youtube_title.
-5. above_the_fold: 1-2 engaging conversational sentences (~125-150 chars) naturally including the primary keyword for search snippets.
-6. detailed_overview: 2-3 human-readable sentences expanding key takeaways/questions answered with natural semantic terms (no keyword stuffing).
-7. chapters: 2-4 timestamped chapters starting at "0:00" within {duration:.0f}s (e.g. [{{"time":"0:00","label":"..."}}]).
-8. hashtags: 2-3 specific niche topic hashtags ONLY (e.g. ["PersonalFinance","InflationTips"]). NEVER include #viral, #video, #trending, #fyp, #foryou, #explore, #love, #shorts.
-9. keywords: 6-10 high-precision search phrases & close variations from the transcript.
-10. alternate_names: 2-4 alternate/casual/regional phrasings for key subjects in the clip.
-11. misspellings: 2-4 common misspellings or phonetic typos of tricky/technical terms or names in the clip.
-12. instagram_caption: Engaging conversational hook + takeaway/question (no hashtags in body; no generic spam).
+1. primary_keyword: 2-4 word search phrase grounded in the video's real subject (movie/show/person/topic).
+2. youtube_title: {title_range} chars. Put the core subject/keyword early (first 40-50 chars). Natural, specific, compelling. NO ALL CAPS, NO !!!/???, NO hashtags.
+3. title_variants: 3 genuinely distinct, natural titles for this clip (not 3 copies of a why/what/how formula):
+   - "direct": clear topic/scene headline
+   - "curiosity": standout spoken line, turn, or specific contrast from this clip
+   - "question": natural stakes or viewer question actually raised by this clip
+4. thumbnail_hooks: 3 short, complementary 2-4 word text overlays (Option A emotion/result, Option B contrast/stakes, Option C mystery/proof) that do NOT duplicate words from youtube_title.
+5. above_the_fold: 1-2 natural sentences (~110-160 chars) directly stating what happens or is covered in this clip, naming the real subject.
+6. detailed_overview: 2-3 clear, natural sentences summarizing the actual lines, moments, or insights in this clip (no filler, no '#' symbols).
+7. chapters: 2-4 concise timestamped chapters starting at "0:00" within {duration:.0f}s (e.g. [{{"time":"0:00","label":"..."}}]).
+8. hashtags: 2-3 highly specific niche hashtags naming the real title, person, or topic (e.g. ["AvengersDoomsday","SteveRogers"] or ["CreditCardDebt","CompoundInterest"]).
+9. keywords: 6-10 real search phrases combining parent subject + clip topics.
+10. alternate_names: 2-4 real alternate phrasings/names for subjects in the clip.
+11. misspellings: 2-4 realistic typos/phonetic variants of key names or technical terms.
+12. instagram_caption: Concise, engaging 1-2 sentence caption matching the video's tone (no hashtags in body).
 - language: {language}
 
 Return ONLY valid JSON:
-{{"primary_keyword":"...","youtube_title":"...","title_variants":[{{"id":"direct","title":"...","angle":"Direct Value"}},{{"id":"curiosity","title":"...","angle":"Curiosity Gap"}},{{"id":"question","title":"...","angle":"Stakes Question"}}],"thumbnail_hooks":{{"option_a":"...","option_b":"...","option_c":"..."}},"above_the_fold":"...","detailed_overview":"...","chapters":[{{"time":"0:00","label":"..."}}],"hashtags":["..."],"keywords":["..."],"alternate_names":["..."],"misspellings":["..."],"instagram_caption":"..."}}
+{{"primary_keyword":"...","youtube_title":"...","title_variants":[{{"id":"direct","title":"...","angle":"Direct Impact"}},{{"id":"curiosity","title":"...","angle":"Curiosity Gap"}},{{"id":"question","title":"...","angle":"Bold Question"}}],"thumbnail_hooks":{{"option_a":"...","option_b":"...","option_c":"..."}},"above_the_fold":"...","detailed_overview":"...","chapters":[{{"time":"0:00","label":"..."}}],"hashtags":["..."],"keywords":["..."],"alternate_names":["..."],"misspellings":["..."],"instagram_caption":"..."}}
 
-Clip title: {title}
-Clip hook: {hook}
+Parent video title: {source_title}
+Parent channel: {source_channel}
+Content category: {category}
+Parent description context: {source_description}
+Key named entities: {entities}
 Clip duration: {duration:.1f}s
-Transcript:
+Clip transcript:
 \"\"\"{text}\"\"\"
 """
-
-_STOP = set(
-    """a an the and or but if so to of in on at for with from by as is are was were be been being
-    it its this that these those i you he she we they me him her us them my your his our their
-    not no yes do does did done have has had will would can could should just like really very
-    about into than then there here what when where who whom why how all any some more most other
-    out up down over under again also get got going gonna thing things know think say said says
-    yeah okay right well one two three four five much many make made use using used get gets
-    video videos clip clips shorts short reel reels watch follow comment subscribe today now
-    because every still even while since until though although already almost always never
-    best top amazing crazy truth revealed reveal ultimate full explained explain
-    nobody everyone someone anyone anything nothing everything tell tells told before after
-    above below around inside outside quietly slowly actually truly simply visiting visit
-    trip stuff year years day days week weeks month months time times way ways part parts
-    matter matters keep keeps avoid check real true first second third last next good bad
-    high low big small need needs want wants give gives take takes come comes look looks
-    feel feels seem seems turn turns happen happens start starts stop stops""".split()
-)
-
-_TRAILING_DANGLING_WORDS = {
-    "a", "an", "the", "and", "or", "but", "to", "for", "of", "with", "in", "on", "at",
-    "by", "from", "that", "which", "who", "is", "are", "was", "were", "be", "as", "if",
-    "into", "onto", "about", "your", "my", "our", "their", "its", "this", "these", "those",
-    "above", "below", "under", "over", "between", "through", "during", "before", "after",
-    "around", "without", "within", "against",
-}
 
 
 def _truncate(value: Any, limit: int) -> str:
@@ -161,12 +155,7 @@ def _truncate(value: Any, limit: int) -> str:
 
 
 def _tokens(value: str) -> List[str]:
-    text = re.sub(r"([a-z])([A-Z])", r"\1 \2", value or "")
-    return [
-        word.lower()
-        for word in re.findall(r"[A-Za-z][A-Za-z']{2,}", text)
-        if word.lower() not in _STOP
-    ]
+    return content_tokens(value, include_weak=True)
 
 
 def _ordered_unique_tokens(value: str) -> List[str]:
@@ -180,30 +169,34 @@ def _ordered_unique_tokens(value: str) -> List[str]:
 
 
 def _expanded_tokens(value: str) -> set[str]:
-    result: set[str] = set()
-    for word in _tokens(value):
-        result.add(word)
-        if len(word) > 4 and word.endswith("ies"):
-            result.add(word[:-3] + "y")
-        if len(word) > 5 and word.endswith(("ing", "ers")):
-            result.add(word[:-3])
-        if len(word) > 4 and word.endswith("ed"):
-            result.add(word[:-2])
-        if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
-            result.add(word[:-1])
-    return result
+    return expanded_tokens(value, include_weak=True)
 
 
 def _is_relevant(candidate: str, reference: str) -> bool:
-    candidate_tokens = _expanded_tokens(candidate)
-    reference_tokens = _expanded_tokens(reference)
-    return bool(candidate_tokens and candidate_tokens.intersection(reference_tokens))
+    return is_relevant(candidate, reference)
 
 
 def _is_content_specific(candidate: str, reference: str) -> bool:
-    """Reject a generic metadata string backed by only a weak, short single-word overlap."""
-    overlap = _expanded_tokens(candidate).intersection(_expanded_tokens(reference))
-    return len(overlap) >= 2 or any(len(word) >= 6 for word in overlap)
+    """Validate grounding against reference without rejecting natural phrasing."""
+    cand = " ".join(str(candidate or "").split())
+    if not cand:
+        return False
+    c_toks = _expanded_tokens(cand)
+    r_toks = _expanded_tokens(reference)
+    if not c_toks:
+        return False
+    overlap = c_toks.intersection(r_toks)
+    if len(overlap) >= 2 or any(len(tok) >= 5 for tok in overlap):
+        return True
+    if len(overlap) == 1:
+        foreign_caps = [
+            w.lower()
+            for w in re.findall(r"\b[A-Z][a-z]{3,}\b", cand)
+            if w.lower() not in WEAK_KEYWORD_WORDS and w.lower() not in r_toks
+        ]
+        if not foreign_caps and len(c_toks) <= 4:
+            return True
+    return False
 
 
 def _is_spam_tag(value: str) -> bool:
@@ -212,8 +205,7 @@ def _is_spam_tag(value: str) -> bool:
 
 
 def _slug_tag(value: str) -> str:
-    words = re.findall(r"[A-Za-z0-9]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", value or ""))
-    return "".join(word[:1].upper() + word[1:] for word in words)
+    return slug_hashtag(value)
 
 
 def _capitalize_word_preserving_punct(word: str) -> str:
@@ -245,47 +237,14 @@ def _clean_title(value: Any, limit: int) -> str:
 
 
 def _top_keywords(text: str, n: int = 20) -> List[str]:
-    words = _tokens(text)
+    words = content_tokens(text, include_weak=False)
     counts = Counter(words)
     first = {word: words.index(word) for word in counts}
     return sorted(counts, key=lambda word: (-counts[word], first[word]))[:n]
 
 
-def _topic_phrases(text: str, n: int = 40) -> List[str]:
-    """Create ranked, contiguous transcript-derived bigrams, trigrams, and unigrams."""
-    result: List[str] = []
-    for source in re.split(r"[.!?,;\n]+", text or ""):
-        raw_words = re.findall(r"[A-Za-z][A-Za-z']{2,}", source)
-        # Extract contiguous runs of meaningful non-stop words so we never glue across "to the"
-        run: List[str] = []
-        runs: List[List[str]] = []
-        for word in raw_words:
-            low = word.lower()
-            if low in _STOP:
-                if len(run) >= 2:
-                    runs.append(run)
-                run = []
-            else:
-                run.append(low)
-        if len(run) >= 2:
-            runs.append(run)
-
-        for chunk in runs:
-            for size in (2, 3):
-                for start in range(0, max(0, len(chunk) - size + 1)):
-                    result.append(" ".join(chunk[start : start + size]))
-
-    result.extend(_top_keywords(text, n=30))
-    seen: set[str] = set()
-    unique: List[str] = []
-    for phrase in result:
-        key = re.sub(r"[^a-z0-9]", "", phrase.lower())
-        if key and not _is_spam_tag(phrase) and key not in seen:
-            seen.add(key)
-            unique.append(phrase)
-        if len(unique) >= n:
-            break
-    return unique
+def _topic_phrases(text: str, n: int = 40, context: Optional[VideoContext] = None) -> List[str]:
+    return extract_topic_phrases(text, context=context, n=n)
 
 
 def _choose_primary_keyword(
@@ -293,14 +252,27 @@ def _choose_primary_keyword(
     keywords: Sequence[str],
     clip: Dict[str, Any],
     text: str,
+    context: Optional[VideoContext] = None,
 ) -> str:
-    reference = f"{clip.get('title', '')} {clip.get('hook', '')} {text}"
+    reference = context.full_reference if context else f"{clip.get('title', '')} {clip.get('hook', '')} {text}"
     cleaned_llm = " ".join(str(llm_primary or "").replace("#", "").split()).lower().strip()
-    if cleaned_llm and not _is_spam_tag(cleaned_llm) and _is_relevant(cleaned_llm, reference):
+    if (
+        cleaned_llm
+        and not _is_spam_tag(cleaned_llm)
+        and _is_relevant(cleaned_llm, reference)
+        and any(tok not in WEAK_KEYWORD_WORDS for tok in content_tokens(cleaned_llm, include_weak=True))
+    ):
         return cleaned_llm
-    # Ground primary keyword in the transcript first, then hook, then title as last resort.
-    seed = f"{text} {clip.get('hook', '')}".strip() or str(clip.get("title", ""))
-    phrases = _topic_phrases(seed, n=12)
+
+    # Prefer clean parent work entity or multi-word named entities present in context
+    if context is not None:
+        for ent in context.entities:
+            ent_low = " ".join(re.findall(r"[^\W\d_][\w']*", ent.lower()))
+            if ent_low and len(ent_low.split()) >= 2 and not _is_spam_tag(ent_low):
+                return ent_low
+
+    seed = f"{text} {context.clean_source_title if context else ''} {clip.get('hook', '')}".strip() or str(clip.get("title", ""))
+    phrases = _topic_phrases(seed, n=12, context=context)
     for phrase in phrases:
         if len(phrase.split()) == 2 and not _is_spam_tag(phrase):
             return phrase
@@ -308,33 +280,44 @@ def _choose_primary_keyword(
         if len(phrase.split()) >= 2 and not _is_spam_tag(phrase):
             return phrase
     for kw in keywords:
-        if not _is_spam_tag(kw) and _tokens(kw):
+        if not _is_spam_tag(kw) and content_tokens(kw, include_weak=False):
             return kw
     top = _top_keywords(seed, 3)
-    return " ".join(top[:2]) if top else "key insight"
+    return " ".join(top[:2]) if top else "video clip"
 
 
 def _is_front_loaded(title: str, primary_keyword: str) -> bool:
-    pk_tokens = _tokens(primary_keyword)
+    pk_tokens = content_tokens(primary_keyword, include_weak=False) or _tokens(primary_keyword)
     if not pk_tokens:
         return True
     head = (title or "")[:YT_TITLE_MOBILE_THRESHOLD].lower()
-    # Require a whole-word match inside the mobile threshold (not a mid-word cut at char 48).
     return any(re.search(rf"\b{re.escape(tok)}\b", head) for tok in pk_tokens)
 
 
-def _front_load_title(title: str, primary_keyword: str, max_len: int) -> str:
-    """Ensure the primary keyword/subject appears completely within the first 40-48 chars."""
+def _front_load_title(
+    title: str,
+    primary_keyword: str,
+    max_len: int,
+    context: Optional[VideoContext] = None,
+) -> str:
+    """Preserve natural titles that already feature the subject/keyword early; prepend only if buried."""
     cleaned = _clean_title(title, max_len)
     if not cleaned:
         return ""
-    pk_tokens = _tokens(primary_keyword)
-    if not pk_tokens:
-        return cleaned
     if _is_front_loaded(cleaned, primary_keyword):
         return cleaned
+    if context is not None:
+        head = cleaned[:YT_TITLE_MOBILE_THRESHOLD].lower()
+        if any(ent.lower() in head for ent in context.entities if len(ent) >= 3):
+            return cleaned
+        if context.clean_source_title:
+            work_head = re.split(r"\s*[|•:]\s*", context.clean_source_title)[0].strip().lower()
+            if len(work_head) >= 4 and work_head in head:
+                return cleaned
+    pk_tokens = content_tokens(primary_keyword, include_weak=False) or _tokens(primary_keyword)
+    if not pk_tokens:
+        return cleaned
     prefix = " ".join(w.title() for w in pk_tokens[:2])
-    # Only prepend prefix if enough space remains for meaningful context (>= 16 chars)
     if len(prefix) + 2 + 16 <= max_len:
         return _truncate(f"{prefix}: {cleaned}", max_len)
     return cleaned
@@ -366,17 +349,22 @@ def _parse_timestamp(ts: str) -> Optional[float]:
 
 def _clean_chapter_label(raw_label: str, fallback: str) -> str:
     raw = re.sub(r"\s+", " ", str(raw_label or "")).strip(" -:.")
+    raw = re.sub(
+        r"^(?:uh+|um+|oh|ah|yeah|okay|ok|well|so|holy crap|crap|uh oh)[,\s]+",
+        "",
+        raw,
+        flags=re.I,
+    ).strip(" -:.")
     if not raw:
         return fallback
     words = raw.split()
-    # Prefer stopping at a natural comma/semicolon boundary within words 3..6
     trimmed_words: List[str] = []
     for idx, w in enumerate(words[:6]):
         if idx >= 2 and w.endswith((",", ";", ":")):
             trimmed_words.append(w.rstrip(",;:"))
             break
         trimmed_words.append(w.rstrip(",;:"))
-    while len(trimmed_words) > 2 and trimmed_words[-1].lower() in _TRAILING_DANGLING_WORDS:
+    while len(trimmed_words) > 2 and trimmed_words[-1].lower() in TRAILING_DANGLING_WORDS:
         trimmed_words.pop()
     label = " ".join(trimmed_words).strip(" -:.,;")
     if not label:
@@ -396,7 +384,6 @@ def generate_chapters(
         word_count = len((transcript_text or "").split())
         duration = max(15.0, min(60.0, word_count / 2.5 if word_count else 30.0))
 
-    # Try validated LLM chapters first
     if isinstance(llm_chapters, list) and len(llm_chapters) >= 2:
         parsed: List[Tuple[float, str]] = []
         for item in llm_chapters:
@@ -416,7 +403,6 @@ def generate_chapters(
         if len(parsed) >= 2 and parsed[0][0] == 0.0:
             return [{"time": _format_timestamp(t), "label": lbl} for t, lbl in parsed[:5]]
 
-    # Segment-grounded deterministic chapters
     clip_start = float(clip.get("start", 0.0))
     if segments:
         rel_segments: List[Tuple[float, str]] = []
@@ -426,32 +412,33 @@ def generate_chapters(
             if -0.5 <= s_start < duration - 2.0 and s_text:
                 rel_segments.append((max(0.0, s_start), s_text))
         if len(rel_segments) >= 2:
-            chosen: List[Tuple[float, str]] = [(0.0, _clean_chapter_label(rel_segments[0][1], "Opening Hook"))]
+            chosen: List[Tuple[float, str]] = [(0.0, _clean_chapter_label(rel_segments[0][1], "Opening Moment"))]
             min_gap = max(10.0, duration / 4.0) if duration >= 30.0 else max(5.0, duration / 4.0)
             for s_t, s_txt in rel_segments[1:]:
                 if s_t - chosen[-1][0] >= min_gap and s_t < duration - 2.5:
-                    chosen.append((s_t, _clean_chapter_label(s_txt, "Key Insight")))
+                    chosen.append((s_t, _clean_chapter_label(s_txt, "Key Moment")))
                 if len(chosen) >= 4:
                     break
             if len(chosen) >= 2:
                 return [{"time": _format_timestamp(t), "label": lbl} for t, lbl in chosen]
 
-    # Sentence/clause proportional fallback starting at 0:00
-    sentences = [s.strip() for s in re.split(r"[.!?]+", transcript_text or "") if len(s.strip().split()) >= 3]
+    sentences = extract_clean_sentences(transcript_text)
     top_kws = _top_keywords(transcript_text, 4)
-    kw_label = top_kws[0].title() if top_kws else "Core Premise"
+    kw_label = top_kws[0].title() if top_kws else str(clip.get("title") or "Opening")[:24]
+    first_label = _clean_chapter_label(sentences[0], kw_label) if sentences else kw_label
     if duration < 18.0:
+        second_label = _clean_chapter_label(sentences[-1], "Closing Moment") if len(sentences) > 1 else "Closing Moment"
         return [
-            {"time": "0:00", "label": f"Hook: {kw_label}"},
-            {"time": _format_timestamp(max(4.0, duration * 0.48)), "label": "Key Takeaway"},
+            {"time": "0:00", "label": first_label},
+            {"time": _format_timestamp(max(4.0, duration * 0.48)), "label": second_label},
         ]
 
     mid_t = round(duration * 0.35)
     end_t = round(duration * 0.72)
-    mid_label = _clean_chapter_label(sentences[1], "Core Breakdown") if len(sentences) > 1 else "Core Breakdown"
-    end_label = _clean_chapter_label(sentences[-1], "Key Takeaway") if len(sentences) > 2 else "Key Takeaway"
+    mid_label = _clean_chapter_label(sentences[1], "Main Turning Point") if len(sentences) > 1 else "Main Turning Point"
+    end_label = _clean_chapter_label(sentences[-1], "Closing Moment") if len(sentences) > 2 else "Closing Moment"
     return [
-        {"time": "0:00", "label": f"Hook: {kw_label}"},
+        {"time": "0:00", "label": first_label},
         {"time": _format_timestamp(mid_t), "label": mid_label},
         {"time": _format_timestamp(end_t), "label": end_label},
     ]
@@ -475,10 +462,8 @@ def _generate_misspellings(terms: Sequence[str]) -> List[str]:
         for idx, word in enumerate(words):
             if word in _COMMON_MISSPELLINGS:
                 for typo in _COMMON_MISSPELLINGS[word]:
-                    replaced = words[:idx] + [typo] + words[idx + 1 :]
-                    _add(" ".join(replaced))
+                    _add(" ".join(words[:idx] + [typo] + words[idx + 1 :]))
             if len(word) >= 5:
-                # Double-letter collapse & common phonetic swaps (ph->f, ei<->ie, tion->shun/sion, sc->s, ck->k)
                 collapsed = re.sub(r"([a-z])\1", r"\1", word, count=1)
                 if collapsed != word:
                     _add(" ".join(words[:idx] + [collapsed] + words[idx + 1 :]))
@@ -510,19 +495,19 @@ def _generate_alternate_names(primary_kw: str, keywords: Sequence[str]) -> List[
             alternates.append(clean)
 
     for phrase in [primary_kw, *keywords[:5]]:
-        parts = _tokens(phrase)
+        parts = content_tokens(phrase, include_weak=False)
         if len(parts) == 2:
             _add(f"{parts[1]} {parts[0]}")
-            _add(f"{parts[0]} {parts[1]} tips")
+            _add(f"{parts[0]} {parts[1]} clip")
         elif len(parts) == 1 and len(parts[0]) >= 4:
             tok = parts[0]
-            _add(f"{tok} guide")
-            _add(f"{tok} mistakes")
+            _add(f"{tok} explained")
+            _add(f"{tok} moment")
     return alternates
 
 
 def _is_plausible_variant(candidate: str, reference_tokens: Sequence[str]) -> bool:
-    """Validate an LLM-suggested misspelling or alternate name against transcript words."""
+    """Validate an LLM-suggested misspelling or alternate name against grounded words."""
     cand_words = re.findall(r"[a-z]{3,}", candidate.lower())
     if not cand_words or _is_spam_tag(candidate):
         return False
@@ -566,11 +551,14 @@ def generate_thumbnail_hooks(
     def _is_distinct(cand: str) -> bool:
         return all(_does_not_duplicate_title(cand, t) for t in all_titles if t)
 
-    # Build grounded fallback concepts for A (Emotion/Result), B (Contrast/Stakes), C (Mystery/Proof)
-    kw_pool = [w.upper() for w in _ordered_unique_tokens(" ".join(keywords) + " " + text) if len(w) >= 4]
+    kw_pool = [
+        w.upper()
+        for w in _ordered_unique_tokens(" ".join(keywords) + " " + text)
+        if len(w) >= 4 and w.lower() not in WEAK_KEYWORD_WORDS
+    ]
     title_toks = {w.upper() for t in all_titles for w in _tokens(t)}
     non_title_kws = [w for w in kw_pool if w not in title_toks]
-    focus = non_title_kws[0] if non_title_kws else (kw_pool[0] if kw_pool else "THIS")
+    focus = non_title_kws[0] if non_title_kws else (kw_pool[0] if kw_pool else "MOMENT")
 
     if numbers:
         fb_a = f"{numbers[0]} REALITY"
@@ -584,11 +572,11 @@ def generate_thumbnail_hooks(
     if re.search(r"\b(?:never|stop|avoid|mistake|don't|do not)\b", lower):
         fb_b = "STOP THIS"
     elif re.search(r"\b(?:vs|versus|instead of|compare)\b", lower):
-        fb_b = "1 VS MANY"
+        fb_b = "SIDE BY SIDE"
     else:
         fb_b = "HIGH STAKES"
 
-    fb_c = f"HIDDEN {focus}" if focus != "THIS" else "HIDDEN TRUTH"
+    fb_c = f"INSIDE {focus}"[:18] if focus != "MOMENT" else "THE TURNING POINT"
 
     fallbacks = {
         "option_a": " ".join(fb_a.split()[:3]).upper(),
@@ -596,9 +584,9 @@ def generate_thumbnail_hooks(
         "option_c": " ".join(fb_c.split()[:3]).upper(),
     }
     safe_alts = {
-        "option_a": ["BIG SHIFT", "REAL IMPACT", "WAKE UP"],
-        "option_b": ["WRONG MOVE", "DON'T RISK", "HIGH STAKES"],
-        "option_c": ["THE CATCH", "HIDDEN PROOF", "LOOK CLOSER"],
+        "option_a": ["BIG SHIFT", "REAL IMPACT", "KEY MOMENT"],
+        "option_b": ["WRONG MOVE", "HIGH STAKES", "THE CATCH"],
+        "option_c": ["LOOK CLOSER", "TRUE COST", "WHAT CHANGED"],
     }
 
     result: Dict[str, str] = {}
@@ -618,59 +606,16 @@ def generate_thumbnail_hooks(
     return result
 
 
-_HASHTAG_WEAK_WORDS = {
-    "never", "always", "keep", "keeps", "every", "quietly", "because", "before",
-    "after", "around", "really", "actually", "today", "start", "stops", "eats",
-}
-
-
 def _niche_hashtags(
     raw_tags: Any,
     keywords: Sequence[str],
     clip: Dict[str, Any],
     text: str,
     limit: int = YT_NICHE_HASHTAGS_MAX,
+    context: Optional[VideoContext] = None,
 ) -> List[str]:
-    """Select 2-3 specific, niche topic-grouping hashtags (no generic viral/spam tags)."""
-    reference = " ".join([str(clip.get("title", "")), str(clip.get("hook", "")), text, " ".join(keywords)])
-    candidates: List[str] = []
-    if isinstance(raw_tags, list):
-        for val in raw_tags:
-            tag = _slug_tag(str(val).replace("#", "").strip())
-            if tag and not _is_spam_tag(tag):
-                candidates.append(tag)
-    for kw in keywords:
-        words = [w for w in str(kw).split() if w.lower() not in _HASHTAG_WEAK_WORDS]
-        if words:
-            candidates.append(" ".join(words[:2]))
-    for tok in _top_keywords(text, 10):
-        if tok.lower() not in _HASHTAG_WEAK_WORDS:
-            candidates.append(f"{tok} Tips")
-            candidates.append(tok)
-    for phrase in _topic_phrases(text, n=12):
-        words = [w for w in phrase.split() if w.lower() not in _HASHTAG_WEAK_WORDS]
-        if len(words) >= 2:
-            candidates.append(" ".join(words[:2]))
-
-    result: List[str] = []
-    seen: set[str] = set()
-    for val in candidates:
-        tag = _slug_tag(val)
-        key = tag.casefold()
-        if (
-            not tag
-            or tag.isdigit()
-            or len(tag) < 4
-            or _is_spam_tag(tag)
-            or key in seen
-            or not _is_relevant(tag, reference)
-        ):
-            continue
-        seen.add(key)
-        result.append(tag)
-        if len(result) >= limit:
-            break
-    return result
+    ctx = context or extract_video_context(clip, text)
+    return build_clean_hashtags(raw_tags, ctx, keywords, limit=limit)
 
 
 def _trending_hashtags(
@@ -682,11 +627,11 @@ def _trending_hashtags(
     """Return only current feed terms that strongly overlap the clip; never pad with unrelated trends."""
     excluded_keys = {item.casefold() for item in excluded}
     candidates: List[str] = []
-    reference_tokens = set(_tokens(reference))
+    reference_tokens = set(content_tokens(reference, include_weak=False))
     for item in trending_topics or []:
         title = str(item.get("title", "")) if isinstance(item, dict) else str(item)
         tag = _slug_tag(title)
-        overlap = set(_tokens(title)).intersection(reference_tokens)
+        overlap = set(content_tokens(title, include_weak=False)).intersection(reference_tokens)
         strong_overlap = len(overlap) >= 2 or any(len(word) >= 9 for word in overlap)
         if tag and not _is_spam_tag(tag) and strong_overlap and tag.casefold() not in excluded_keys:
             candidates.append(tag)
@@ -720,80 +665,60 @@ def _ensure_unique_variant_ids(variants: Sequence[Dict[str, str]]) -> List[Dict[
     return result
 
 
-def _fallback_title(clip: Dict[str, Any], text: str, primary_keyword: str, max_len: int) -> str:
-    title = _clean_title(str(clip.get("title") or "").strip(), max_len)
-    hook = _clean_title(str(clip.get("hook") or "").strip().rstrip(".! "), max_len)
-    # Prefer a punchier curiosity/stakes hook over an overly short generic label (<24 chars)
-    if hook and _is_relevant(hook, f"{title} {text}") and (not title or len(title) < 24):
-        return _front_load_title(hook, primary_keyword, max_len)
-    if title and _is_relevant(title, f"{hook} {text}"):
-        return _front_load_title(title, primary_keyword, max_len)
-    if hook and _is_relevant(hook, text):
-        return _front_load_title(hook, primary_keyword, max_len)
-    pk_title = primary_keyword.title()
-    return _truncate(f"{pk_title}: What Nobody Tells You", max_len)
-
-
 def fallback_metadata(
     clip: Dict[str, Any],
     text: str,
     is_short: bool = True,
     segments: Optional[Sequence[Dict[str, Any]]] = None,
+    source_url: Optional[str] = None,
+    credit_source: bool = True,
+    context: Optional[VideoContext] = None,
 ) -> Dict[str, Any]:
-    """Deterministic, SEO-structured clip metadata used when the LLM is unavailable."""
+    """Deterministic, video-grounded clip metadata used when the LLM is unavailable."""
     max_title = YT_TITLE_SHORT_OPTIMAL if is_short else YT_TITLE_LONG_OPTIMAL
-    seed_text = text or f"{clip.get('title', '')} {clip.get('hook', '')}".strip()
-    phrases = _topic_phrases(seed_text, 12)
-    top_words = _top_keywords(seed_text, 12)
+    ctx = context or extract_video_context(clip, text, is_short=is_short)
+
+    phrases = _topic_phrases(ctx.transcript_text, n=12, context=ctx)
+    top_words = _top_keywords(f"{ctx.transcript_text} {ctx.clean_source_title}", 12)
     keywords = list(dict.fromkeys(phrases + top_words))[:15]
-    primary_kw = _choose_primary_keyword("", keywords, clip, text)
+    primary_kw = _choose_primary_keyword("", keywords, clip, ctx.transcript_text, context=ctx)
 
-    main_title = _fallback_title(clip, text, primary_kw, max_title)
-    hook = str(clip.get("hook") or "").strip()
-    pk_cap = primary_kw.title()
-    curiosity_title = _clean_title(f"{pk_cap}: What Nobody Tells You", max_title)
-    if curiosity_title.casefold() == main_title.casefold() or "nobody tells" in main_title.lower():
-        curiosity_title = _clean_title(f"{pk_cap}: The Hidden Mistake", max_title)
-    question_title = _clean_title(f"How {pk_cap} Impacts You?", max_title)
-    if question_title.casefold() == main_title.casefold():
-        question_title = _clean_title(f"What Nobody Explains About {pk_cap}?", max_title)
+    variants = build_deterministic_titles(ctx, primary_kw, max_len=max_title)
     variants = [
-        {"id": "direct", "title": _clean_title(main_title, max_title), "angle": "Direct Impact"},
-        {"id": "curiosity", "title": curiosity_title, "angle": "Curiosity Gap"},
-        {"id": "question", "title": question_title, "angle": "Bold Question"},
+        {**v, "title": _clean_title(v["title"], max_title)[:YT_TITLE_MAX]}
+        for v in variants
     ]
+    variants = _ensure_unique_variant_ids(variants)
+    main_title = variants[0]["title"]
 
-    niche_tags = _niche_hashtags([], keywords, clip, text, limit=YT_NICHE_HASHTAGS_MAX)
-    chapters = generate_chapters(clip, text, segments=segments)
-    if hook and hook.casefold() != main_title.casefold():
-        hook_lead = _truncate(hook.rstrip(".!?"), 88)
-        above_fold = _truncate(
-            f"{hook_lead}. Here is what actually matters for {primary_kw}.",
-            155,
-        )
-    else:
-        above_fold = _truncate(
-            f"Discover how {primary_kw} really works and the key takeaway most people miss.",
-            155,
-        )
-    overview = (
-        f"In this clip, we break down {primary_kw} using {', '.join(keywords[1:4]) or 'practical context'} "
-        "so you know what to avoid and what actually works."
-    )
-    chapters_block = "\n".join(f"{c['time']} - {c['label']}" for c in chapters)
+    niche_tags = _niche_hashtags([], keywords, clip, ctx.transcript_text, limit=YT_NICHE_HASHTAGS_MAX, context=ctx)
+    chapters = generate_chapters(clip, ctx.transcript_text, segments=segments)
     bottom_tags = list(niche_tags)
-    if is_short and "Shorts" not in bottom_tags:
+    if is_short and "shorts" not in {t.casefold() for t in bottom_tags}:
         bottom_tags.append("Shorts")
-    hashtag_line = " ".join("#" + t for t in bottom_tags)
 
-    description = f"{above_fold}\n\n{overview}\n\nChapters:\n{chapters_block}\n\n{hashtag_line}".strip()
+    description = build_deterministic_description(
+        context=ctx,
+        primary_kw=primary_kw,
+        keywords=keywords,
+        chapters=chapters,
+        source_url=source_url,
+        credit_source=credit_source,
+        bottom_hashtags=bottom_tags,
+    )
+    above_fold = description.split("\n\n")[0]
+
     thumbnail_hooks = generate_thumbnail_hooks(
         main_title,
-        hook or main_title,
-        text,
+        ctx.clip_hook or main_title,
+        ctx.transcript_text,
         keywords,
         avoid_titles=[v["title"] for v in variants],
     )
+
+    ig_caption = above_fold
+    if ctx.clean_source_title and ctx.clean_source_title.lower() not in ig_caption.lower():
+        ig_caption = _truncate(f"{above_fold} ({ctx.clean_source_title})", IG_CAPTION_MAX - 120)
 
     return {
         "primary_keyword": primary_kw,
@@ -805,7 +730,7 @@ def fallback_metadata(
         "chapters": chapters,
         "keywords": keywords,
         "hashtags": niche_tags,
-        "instagram_caption": f"{above_fold}\n\nWhat would you add?",
+        "instagram_caption": ig_caption,
     }
 
 
@@ -822,16 +747,16 @@ def generate_metadata(
     segments: Optional[Sequence[Dict[str, Any]]] = None,
     use_engine: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Create viewer-psychology & search-aligned SEO metadata grounded in the transcript."""
-    import os
+    """Create viewer-aligned & search-aligned SEO metadata grounded in video context + transcript."""
     should_use_engine = (
         use_engine is True
         or (use_engine is None and os.getenv("SEO_ENGINE", "").lower() in ("pipeline", "engine", "true"))
     )
     if should_use_engine:
         try:
-            from seo.pipeline import SEOPipeline
             from seo.config import SEOConfig
+            from seo.pipeline import SEOPipeline
+
             config = SEOConfig(geo=trend_region, language=language)
             pipeline = SEOPipeline(config=config, llm=llm)
             return pipeline.run(
@@ -843,25 +768,26 @@ def generate_metadata(
                 trending_topics=trending_topics,
             )
         except Exception as exc:
-            logger.warning("[seo] SEOPipeline execution failed (%s); falling back to legacy generator.", exc)
+            logger.warning("[seo] SEOPipeline execution failed (%s); falling back to direct generator.", exc)
 
-    text = " ".join(str(transcript_text or "").split())[:6000]
-    reference = " ".join([str(clip.get("title", "")), str(clip.get("hook", "")), text])
-    duration = float(clip.get("duration") or max(0.0, float(clip.get("end", 0)) - float(clip.get("start", 0))))
-    if duration <= 0:
-        duration = max(15.0, len(text.split()) / 2.5 if text else 30.0)
+    ctx = extract_video_context(clip, transcript_text, is_short=is_short, language=language)
+    text = ctx.transcript_text
+    reference = ctx.full_reference
     max_title = YT_TITLE_SHORT_OPTIMAL if is_short else YT_TITLE_LONG_OPTIMAL
-    title_range = "30-50" if is_short else "50-60"
+    title_range = "35-55" if is_short else "50-65"
 
     raw: Dict[str, Any] = {}
-    if llm is not None and text:
+    if llm is not None and (text or ctx.clean_source_title):
         prompt = SEO_PROMPT.format(
             language=language,
-            title=str(clip.get("title", "")),
-            hook=str(clip.get("hook", "")),
-            duration=duration,
+            source_title=ctx.clean_source_title or ctx.source_title or "(Unknown)",
+            source_channel=ctx.source_channel or "(Unknown)",
+            category=ctx.category,
+            source_description=ctx.source_description or "(None provided)",
+            entities=", ".join(ctx.entities) or "(None)",
+            duration=ctx.duration,
             title_range=title_range,
-            text=text,
+            text=text or ctx.clean_source_title,
         )
         try:
             raw = llm.complete_json(prompt, tier="strong") or {}
@@ -871,7 +797,15 @@ def generate_metadata(
             logger.warning("[seo] LLM metadata failed (%s); using deterministic fallback.", exc)
             raw = {}
 
-    fallback = fallback_metadata(clip, text, is_short=is_short, segments=segments)
+    fallback = fallback_metadata(
+        clip,
+        text,
+        is_short=is_short,
+        segments=segments,
+        source_url=source_url,
+        credit_source=credit_source,
+        context=ctx,
+    )
 
     def candidate_list(key: str) -> List[str]:
         value = raw.get(key)
@@ -886,28 +820,41 @@ def generate_metadata(
     for value in raw_kw_pool:
         keyword = " ".join(str(value).replace("#", "").split()).lower().strip()
         key = keyword.casefold()
-        if not keyword or _is_spam_tag(keyword) or key in seen_keywords or not _is_relevant(keyword, reference):
+        if (
+            not keyword
+            or _is_spam_tag(keyword)
+            or key in seen_keywords
+            or not _is_relevant(keyword, reference)
+            or not content_tokens(keyword, include_weak=False)
+        ):
             continue
         seen_keywords.add(key)
         keywords.append(keyword)
         if len(keywords) >= 15:
             break
 
-    primary_kw = _choose_primary_keyword(str(raw.get("primary_keyword") or ""), keywords, clip, text)
+    primary_kw = _choose_primary_keyword(
+        str(raw.get("primary_keyword") or ""),
+        keywords,
+        clip,
+        text,
+        context=ctx,
+    )
     if primary_kw not in keywords:
         keywords.insert(0, primary_kw)
         keywords = keywords[:15]
 
-    # 2. Front-loaded Title & 3 Distinct Variants
+    # 2. Front-loaded Title & 3 Distinct Variants (grounded in VideoContext, anti-slop)
     candidate_title = _clean_title(raw.get("youtube_title") or "", max_title)
     if candidate_title and _is_content_specific(candidate_title, reference):
-        title = _front_load_title(candidate_title, primary_kw, max_title)
+        title = _front_load_title(candidate_title, primary_kw, max_title, context=ctx)
     else:
         title = _clean_title(fallback["youtube_title"], max_title)
     title = title[:YT_TITLE_MAX]
 
     raw_variants = raw.get("title_variants")
     variants: List[Dict[str, str]] = []
+    seen_variant_titles: set[str] = set()
     if isinstance(raw_variants, list):
         for index, value in enumerate(raw_variants):
             if not isinstance(value, dict):
@@ -915,23 +862,35 @@ def generate_metadata(
             variant_title = _clean_title(value.get("title") or "", max_title)
             if not variant_title or not _is_content_specific(variant_title, reference):
                 continue
+            if is_generic_slop(variant_title):
+                continue
+            norm_t = _front_load_title(variant_title, primary_kw, max_title, context=ctx)[:YT_TITLE_MAX]
+            if norm_t.casefold() in seen_variant_titles:
+                continue
+            seen_variant_titles.add(norm_t.casefold())
             variants.append({
                 "id": str(value.get("id") or f"variant_{index}"),
-                "title": _front_load_title(variant_title, primary_kw, max_title)[:YT_TITLE_MAX],
-                "angle": str(value.get("angle") or "Specific angle")[:60],
+                "title": norm_t,
+                "angle": str(value.get("angle") or "Distinct angle")[:60],
             })
             if len(variants) == 3:
                 break
+
     if len(variants) < 2:
         variants = list(fallback["title_variants"])
     if not any(item["title"].casefold() == title.casefold() for item in variants):
         direct_idx = next((idx for idx, item in enumerate(variants) if item.get("id") == "direct"), None)
         if direct_idx is not None:
-            variants[direct_idx] = {"id": "direct", "title": title, "angle": variants[direct_idx].get("angle") or "Direct Value"}
+            variants[direct_idx] = {
+                "id": "direct",
+                "title": title,
+                "angle": variants[direct_idx].get("angle") or "Direct Impact",
+            }
             if direct_idx != 0:
                 variants.insert(0, variants.pop(direct_idx))
         else:
-            variants.insert(0, {"id": "direct", "title": title, "angle": "Direct Value"})
+            variants.insert(0, {"id": "direct", "title": title, "angle": "Direct Impact"})
+
     existing_titles = {item["title"].casefold() for item in variants}
     existing_ids = {item["id"] for item in variants}
     for fb_var in fallback["title_variants"]:
@@ -943,20 +902,26 @@ def generate_metadata(
             existing_ids.add(fb_var["id"])
     variants = _ensure_unique_variant_ids(variants[:3])
 
-    # 3. Complementary Thumbnail Hook Options (never duplicating title or variant titles)
+    # 3. Complementary Thumbnail Hook Options
     thumbnail_hooks = generate_thumbnail_hooks(
         title=title,
-        hook=str(clip.get("hook") or ""),
+        hook=ctx.clip_hook or str(clip.get("hook") or ""),
         text=text,
         keywords=keywords,
         llm_hooks=raw.get("thumbnail_hooks"),
         avoid_titles=[v["title"] for v in variants],
     )
 
-    # 4. Hashtags: 2-3 specific niche topic hashtags (+ optional strong overlapping trend, total niche <= 3)
-    niche_tags = _niche_hashtags(candidate_list("hashtags"), keywords, clip, text, limit=YT_NICHE_HASHTAGS_MAX)
+    # 4. Hashtags: 2-3 specific niche hashtags (+ optional strongly overlapping trend)
+    niche_tags = _niche_hashtags(
+        candidate_list("hashtags"),
+        keywords,
+        clip,
+        text,
+        limit=YT_NICHE_HASHTAGS_MAX,
+        context=ctx,
+    )
     trend_tags = _trending_hashtags(trending_topics, reference, niche_tags, limit=2)
-    # Keep YouTube bottom hashtags focused to 2-3 niche tags (+ #Shorts if short-form)
     yt_niche_tags = list(niche_tags)
     for t_tag in trend_tags:
         if len(yt_niche_tags) >= YT_NICHE_HASHTAGS_MAX:
@@ -978,23 +943,24 @@ def generate_metadata(
     )
     trend_checked_at = datetime.now(timezone.utc).isoformat() if trending_topics is not None else None
 
-    # 5. Structured Description: Above the fold -> Paragraph 2 -> Chapters (0:00) -> Links -> Bottom Hashtags
-    above_fold = str(raw.get("above_the_fold") or "").strip()
-    if not above_fold or not _is_content_specific(above_fold, reference):
-        legacy_desc = str(raw.get("youtube_description") or "").strip()
-        if legacy_desc and _is_content_specific(legacy_desc, reference):
+    # 5. Structured Description grounded in VideoContext
+    fb_parts = str(fallback["youtube_description"]).split("\n\n")
+    fb_above = fb_parts[0] if fb_parts else ""
+    fb_overview = fb_parts[1] if len(fb_parts) > 1 and not fb_parts[1].startswith(("Chapters:", "Links &", "#")) else ""
+
+    above_fold = re.sub(r"#\S*", "", str(raw.get("above_the_fold") or "")).strip()
+    if not above_fold or not _is_content_specific(above_fold, reference) or is_generic_slop(above_fold):
+        legacy_desc = re.sub(r"#\S*", "", str(raw.get("youtube_description") or "")).strip()
+        if legacy_desc and _is_content_specific(legacy_desc, reference) and not is_generic_slop(legacy_desc):
             above_fold = _truncate(legacy_desc, 160)
         else:
-            above_fold = str(fallback["youtube_description"]).split("\n\n")[0]
+            above_fold = fb_above
     else:
         above_fold = _truncate(above_fold, 165)
 
-    detailed_overview = str(raw.get("detailed_overview") or "").strip()
-    if not detailed_overview or not _is_content_specific(detailed_overview, reference):
-        detailed_overview = (
-            f"We cover {', '.join(keywords[:3]) or primary_kw} with clear context and practical takeaways "
-            "you can apply right away."
-        )
+    detailed_overview = re.sub(r"#\S*", "", str(raw.get("detailed_overview") or "")).strip()
+    if not detailed_overview or not _is_content_specific(detailed_overview, reference) or is_generic_slop(detailed_overview):
+        detailed_overview = fb_overview
 
     chapters = generate_chapters(clip, text, segments=segments, llm_chapters=raw.get("chapters"))
     chapters_block = "\n".join(f"{c['time']} - {c['label']}" for c in chapters)
@@ -1013,7 +979,7 @@ def generate_metadata(
 
     description = "\n\n".join(part for part in sections if part.strip())[:YT_DESC_MAX]
 
-    # 6. YouTube Tags: 8-15 high-precision tags (exact primary -> variations -> alternates -> misspellings)
+    # 6. YouTube Tags: 8-15 high-precision tags (primary -> variations -> alternates -> misspellings)
     ref_tokens = _tokens(reference)
     llm_alternates = [
         " ".join(val.lower().split()).strip()
@@ -1050,37 +1016,37 @@ def generate_metadata(
             used_chars = projected
             added += 1
 
-    # Tier 1: Exact primary keyword
     _add_yt_tags([primary_kw], 1)
-    # Tier 2: Close variations & high-signal search phrases
-    variation_pool = list(keywords) + _topic_phrases(text, n=12)
+    variation_pool = list(keywords) + _topic_phrases(text, n=12, context=ctx)
     _add_yt_tags(variation_pool, 7)
-    # Tier 3: Alternate names / casual & regional phrasing
     _add_yt_tags(llm_alternates + deterministic_alternates, 3)
-    # Tier 4: Common misspellings & phonetic variants
     _add_yt_tags(llm_misspellings + deterministic_misspellings, 4)
-    # Fill remaining slots up to YT_TAGS_TARGET_MAX with leftover variations/alternates/misspellings
     _add_yt_tags(
         variation_pool + llm_alternates + deterministic_alternates + llm_misspellings + deterministic_misspellings,
         YT_TAGS_TARGET_MAX,
     )
 
     # 7. Instagram Reels Caption + 3-5 Specific Niche Hashtags
-    instagram_tags = _niche_hashtags(candidate_list("hashtags"), keywords, clip, text, limit=IG_HASHTAGS_MAX)
+    instagram_tags = _niche_hashtags(
+        candidate_list("hashtags"),
+        keywords,
+        clip,
+        text,
+        limit=IG_HASHTAGS_MAX,
+        context=ctx,
+    )
     if len(instagram_tags) < 3:
-        for kw in keywords + _top_keywords(text, 8):
-            tag = _slug_tag(kw)
-            if tag and len(tag) >= 4 and not _is_spam_tag(tag) and tag.casefold() not in {t.casefold() for t in instagram_tags}:
-                instagram_tags.append(tag)
+        for extra in build_clean_hashtags([], ctx, keywords, limit=IG_HASHTAGS_MAX):
+            if extra.casefold() not in {t.casefold() for t in instagram_tags}:
+                instagram_tags.append(extra)
             if len(instagram_tags) >= IG_HASHTAGS_MAX:
                 break
     instagram_tags = instagram_tags[:IG_HASHTAGS_MAX]
 
     instagram_caption = str(raw.get("instagram_caption") or "").strip()
-    if not instagram_caption or not _is_content_specific(instagram_caption, reference):
-        instagram_caption = str(fallback["instagram_caption"])
-    # Strip any inline spam/excess hashtags from caption body before appending clean bottom tags
     instagram_caption = re.sub(r"#\w+", "", instagram_caption).strip()
+    if not instagram_caption or not _is_content_specific(instagram_caption, reference) or is_generic_slop(instagram_caption):
+        instagram_caption = str(fallback["instagram_caption"])
     instagram_caption = _truncate(instagram_caption, IG_CAPTION_MAX - 120)
     if instagram_tags:
         instagram_caption += "\n\n" + " ".join("#" + tag for tag in instagram_tags)
@@ -1089,12 +1055,12 @@ def generate_metadata(
 
     try:
         from seo.stages.s3_hashtags import build_hashtag_pool
-        from seo.config import get_seo_config
 
         pool_topic_data = {
             "main_topic": primary_kw,
-            "entities": raw.get("alternate_names", []),
-            "category": "lifestyle",
+            "source_title": ctx.clean_source_title,
+            "entities": list(dict.fromkeys([*ctx.entities, *raw.get("alternate_names", [])]))[:10],
+            "category": ctx.category,
         }
         pool_research = {
             "trending_now": [
@@ -1112,21 +1078,24 @@ def generate_metadata(
             "longtail": keywords[4:8],
         }
         pool, trending_conf, pool_warnings = build_hashtag_pool(
-            pool_topic_data, pool_research, pool_keywords, llm=llm
+            pool_topic_data, pool_research, pool_keywords, transcript_text=text, llm=None
         )
     except Exception as exc:
         logger.debug("[seo] hashtag pool construction error: %s", exc)
         pool = {
-            "topic": [{"tag": f"#{t}", "source": "topic", "reason": "Relevant niche topic"} for t in (yt_niche_tags * 4)[:10]],
-            "trending": [{"tag": f"#{t}", "source": "trending", "reason": "Trending topic"} for t in (trend_tags * 10)[:10]] if trend_tags else [{"tag": f"#trend_{i}", "source": "trending", "reason": "Trending topic"} for i in range(1, 11)],
-            "adjacent": [{"tag": f"#adjacent_{i}", "source": "adjacent", "reason": "Adjacent interest"} for i in range(1, 11)],
+            "topic": [{"tag": f"#{t}", "source": "topic", "reason": "Relevant clip topic"} for t in (yt_niche_tags * 4)[:10]],
+            "trending": [{"tag": f"#{t}", "source": "trending", "reason": "Trending topic"} for t in (trend_tags * 10)[:10]],
+            "adjacent": [{"tag": f"#{t}", "source": "adjacent", "reason": "Adjacent clip topic"} for t in (instagram_tags * 3)[:10]],
         }
         trending_conf = "high" if trend_tags else "low"
         pool_warnings = []
 
     title_alts = [v["title"] for v in variants[1:]]
-    while len(title_alts) < 4:
-        title_alts.append(f"{primary_kw.title()}: Key Breakdown")
+    for cand_var in fallback["title_variants"]:
+        if len(title_alts) >= 4:
+            break
+        if cand_var["title"] not in title_alts and cand_var["title"] != title:
+            title_alts.append(cand_var["title"])
     title_alts = title_alts[:4]
 
     return {
@@ -1199,9 +1168,7 @@ def generate_metadata(
     }
 
 
-# Forwarding exports for modular SEO engine
 try:
     from seo.pipeline import SEOPipeline, run_seo_pipeline
 except ImportError:
     pass
-

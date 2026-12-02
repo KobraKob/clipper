@@ -58,6 +58,7 @@ export function CalendarScheduler() {
   const [platform, setPlatform] = useState<Platform | "both">("youtube");
   const [scheduledAt, setScheduledAt] = useState(defaultScheduleTime);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState(0);
   const [stage, setStage] = useState("");
   const [error, setError] = useState("");
 
@@ -95,18 +96,33 @@ export function CalendarScheduler() {
     }
 
     setBusy(true);
+    setProgress(5);
     try {
-      setStage("Uploading MP4 to cloud storage…");
-      await scheduleClip(selected.jobId, selected.clipId, platform, date.toISOString());
-      setStage("");
-      setOpen(false);
+      setStage("Preparing clip…");
+      await scheduleClip(
+        selected.jobId,
+        selected.clipId,
+        platform,
+        date.toISOString(),
+        (pct, msg) => {
+          setProgress(pct);
+          setStage(msg);
+        },
+      );
+      setProgress(100);
+      setStage("Scheduled successfully!");
       toast({ body: "Clip uploaded and scheduled.", uniqueID: "calendar-schedule-ok" });
-      router.refresh();
+      setTimeout(() => {
+        setOpen(false);
+        setBusy(false);
+        setProgress(0);
+        setStage("");
+        router.refresh();
+      }, 700);
     } catch (reason) {
+      setBusy(false);
       setStage("");
       setError(reason instanceof Error ? reason.message : "Scheduling failed.");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -185,11 +201,18 @@ export function CalendarScheduler() {
               </Grid>
 
               {busy ? (
-                <ProgressBar
-                  label={stage || "Scheduling clip…"}
-                  isIndeterminate
-                  variant="accent"
-                />
+                <VStack gap={2}>
+                  <ProgressBar
+                    label={stage || "Scheduling clip…"}
+                    value={Math.max(5, progress)}
+                    max={100}
+                    hasValueLabel
+                    variant="accent"
+                  />
+                  <Text type="supporting" color="secondary">
+                    {stage || "Please keep this tab open until upload completes."}
+                  </Text>
+                </VStack>
               ) : null}
 
               {error ? (
@@ -208,10 +231,10 @@ export function CalendarScheduler() {
                 </Text>
                 <Button
                   type="submit"
-                  label={busy ? "Uploading & scheduling…" : "Upload & schedule"}
+                  label={busy ? `${progress}% · Uploading & scheduling…` : "Upload & schedule"}
                   variant="primary"
                   isLoading={busy}
-                  isDisabled={loading || !options.length}
+                  isDisabled={loading || !options.length || busy}
                 />
               </HStack>
             </VStack>

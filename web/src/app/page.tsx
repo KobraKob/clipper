@@ -50,8 +50,17 @@ const WORKFLOWS = [
     icon: ScissorsGlyph,
   },
   {
+    href: "/dual-focus",
+    eyebrow: "02 · COMPOSITE",
+    title: "Dual Focus Crop",
+    description:
+      "Select two independent regions (such as facecam and gameplay) with real-time 9:16 stacked, split, or PiP preview.",
+    cta: "Open Dual Focus",
+    icon: SparklesGlyph,
+  },
+  {
     href: "/library",
-    eyebrow: "02 · MANAGE",
+    eyebrow: "03 · MANAGE",
     title: "Media Library & Batch",
     description:
       "Inspect completed projects, jump into the frame-accurate Cut Inspector, or batch-import an entire folder of videos.",
@@ -60,7 +69,7 @@ const WORKFLOWS = [
   },
   {
     href: "/calendar",
-    eyebrow: "03 · DISTRIBUTE",
+    eyebrow: "04 · DISTRIBUTE",
     title: "Publishing Calendar",
     description:
       "Schedule kept shorts to YouTube and Instagram, inspect dispatch queues, and retry failed uploads.",
@@ -183,7 +192,7 @@ export default function Home() {
             </Heading>
           </VStack>
 
-          <Grid columns={{ minWidth: 280, max: 3 }} gap={4}>
+          <Grid columns={{ minWidth: 260, max: 4 }} gap={4}>
             {WORKFLOWS.map((flow) => (
               <ClickableCard
                 key={flow.href}

@@ -576,5 +576,121 @@ class TestEdgeCases(unittest.TestCase):
                 os.remove(db_path)
 
 
+class TestEntertainmentAndHallucinationGuards(unittest.TestCase):
+    """Verify movie/trailer grounding, anti-slop filtering, and ungrounded trend rejection."""
+
+    def test_entertainment_clip_offline_and_hallucinating_llm_rejected(self):
+        from clipper.seo_grounding import is_generic_slop
+        from seo.stages.s0_topic import extract_topic
+
+        clip = {
+            "source_title": "Avengers: Doomsday | Final Trailer | Discover it in Dolby Cinema",
+            "source_description": "Team up and stand together. Avengers: Doomsday arrives December 18.",
+            "source_categories": ["Entertainment"],
+            "source_tags": ["Avengers", "Doomsday", "Marvel"],
+            "hook": "Holy crap, dad, were you a superhero?",
+            "duration": 34.9,
+        }
+        transcript = (
+            "But we didn't know those choices would have consequences. "
+            "Holy crap, dad, were you a superhero? We were called the Avengers. "
+            "There are six of us."
+        )
+
+        topic_info = extract_topic(clip=clip, transcript_text=transcript, llm=None)
+        self.assertEqual(topic_info["category"], "entertainment")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SEOConfig(
+                search_providers=[],
+                youtube_search_enabled=False,
+                cache_db_path=os.path.join(tmp, "seo_cache.db"),
+                cache_hours=0,
+                research_timeout_sec=1.0,
+            )
+
+            # 1. Deterministic offline run (llm=None)
+            res = run_seo_pipeline(clip=clip, transcript_text=transcript, config=cfg, llm=None, is_short=True)
+            adj_tags = {item["tag"].lower() for item in res["hashtag_pool"]["adjacent"]}
+            self.assertTrue({"#cinema", "#movies"} & adj_tags)
+            self.assertFalse(is_generic_slop(res["title"]))
+            self.assertNotIn("avengers: doomsday — avengers doomsday", res["title"].lower())
+            self.assertEqual(len(res["title_alternatives"]), 4)
+            self.assertEqual(len({t.casefold() for t in res["title_alternatives"]}), 4)
+            for alt in res["title_alternatives"]:
+                self.assertFalse(is_generic_slop(alt), f"slop alt: {alt}")
+                self.assertNotIn("avengers: doomsday — avengers doomsday", alt.lower())
+                self.assertNotIn("holy crap", alt.lower())
+
+            all_pool_tags = {item["tag"].lower() for grp in res["hashtag_pool"].values() for item in grp}
+            for polluted in ("#selfcare", "#healthyhabits", "#mindset", "#lifestylebesttips", "#hows", "#holycrap"):
+                self.assertNotIn(polluted, all_pool_tags)
+
+            # 2. Mocked LLM injecting ungrounded trending cricket tag & lifestyle tag
+            class HallucinatingLLM:
+                def complete_json(self, prompt, tier="strong"):
+                    if "main_topic" in prompt:
+                        return {
+                            "main_topic": "avengers doomsday",
+                            "category": "entertainment",
+                            "entities": ["Avengers", "Doomsday"],
+                            "one_line_summary": "A son asks his father whether he was once an Avenger.",
+                            "hook": "Dad, were you a superhero?",
+                            "language": "en",
+                        }
+                    if "primary_keyword" in prompt and "secondary_keywords" in prompt:
+                        return {
+                            "primary_keyword": "avengers doomsday",
+                            "secondary_keywords": ["steve rogers", "superhero choices"],
+                            "longtail": ["avengers doomsday final trailer", "dad were you a superhero"],
+                        }
+                    if "hashtag_pool" in prompt or "trending_tags" in prompt or "hashtags" in prompt.lower():
+                        return {
+                            "topic_tags": [
+                                {"tag": "#avengersdoomsday", "reason": "Movie title"},
+                                {"tag": "#avengers", "reason": "Franchise"},
+                                {"tag": "#consequencesholy", "reason": "Profanity fragment"},
+                            ],
+                            "trending_tags": [
+                                {"tag": "#newzealandnationalcricketteam", "reason": "Unrelated hallucinated trend"},
+                            ],
+                            "adjacent_tags": [
+                                {"tag": "#selfcare", "reason": "Lifestyle noise"},
+                                {"tag": "#cinema", "reason": "Entertainment context"},
+                            ],
+                        }
+                    if "title_candidates" in prompt:
+                        return {
+                            "title_candidates": [
+                                "What Nobody Tells You About Avengers: Doomsday",
+                                "Avengers: Doomsday — Dad, Were You a Superhero?",
+                                "We Were Called the Avengers: Trailer Moment",
+                                "Choices Have Consequences in Avengers: Doomsday",
+                                "Six Original Avengers Referenced in Doomsday",
+                            ],
+                            "description_body": (
+                                "From Avengers: Doomsday: a kid asks if his dad was once a superhero.\n\n"
+                                "He admits they were called the Avengers and that choices carry consequences."
+                            ),
+                            "instagram_caption_body": "That Avengers confession hits different in the Doomsday trailer.",
+                        }
+                    if "winner_index" in prompt:
+                        return {"winner_index": 2, "ranked_indices": [2, 3, 4, 5, 1]}
+                    return {}
+
+            llm_res = run_seo_pipeline(
+                clip=clip,
+                transcript_text=transcript,
+                config=cfg,
+                llm=HallucinatingLLM(),
+                is_short=True,
+            )
+            self.assertNotIn("what nobody tells you", llm_res["title"].lower())
+            llm_pool_tags = {item["tag"].lower() for grp in llm_res["hashtag_pool"].values() for item in grp}
+            self.assertNotIn("#newzealandnationalcricketteam", llm_pool_tags)
+            self.assertNotIn("#consequencesholy", llm_pool_tags)
+            self.assertNotIn("#selfcare", llm_pool_tags)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -194,6 +194,121 @@ class TestOpenRouter(unittest.TestCase):
         t = get_transcriber(s)
         self.assertEqual(t, mock_instance)
 
+    @patch("requests.post")
+    def test_openrouter_payload_sets_max_tokens(self, mock_post: MagicMock) -> None:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+            "usage": {"total_tokens": 12},
+        }
+        mock_post.return_value = mock_resp
+
+        llm = OpenRouterLLM(self.settings)
+        out = llm.complete_json("Return ok")
+        self.assertEqual(out, {"ok": True})
+        sent_payload = mock_post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["max_tokens"], 2500)
+
+    def test_groq_complete_json_recovers_from_json_validate_failed(self) -> None:
+        import groq
+        import httpx
+        from clipper.providers.groq_provider import GroqLLM
+
+        req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+        resp = httpx.Response(400, request=req)
+        bad_req = groq.BadRequestError(
+            "Error code: 400 - {'error': {'code': 'json_validate_failed', 'failed_generation': ''}}",
+            response=resp,
+            body={"error": {"code": "json_validate_failed", "failed_generation": ""}},
+        )
+        ok_choice = MagicMock()
+        ok_choice.message.content = '```json\n{"youtube_title": "Recovered Title"}\n```'
+        ok_resp = MagicMock()
+        ok_resp.choices = [ok_choice]
+        ok_resp.usage.total_tokens = 25
+
+        with patch("groq.Groq") as mock_groq_cls:
+            mock_client = MagicMock()
+            mock_client.chat.completions.create.side_effect = [bad_req, ok_resp]
+            mock_groq_cls.return_value = mock_client
+
+            llm = GroqLLM(Settings(groq_api_key="test-groq-key"))
+            out = llm.complete_json("Generate clip title", tier="strong")
+
+        self.assertEqual(out, {"youtube_title": "Recovered Title"})
+        calls = mock_client.chat.completions.create.call_args_list
+        self.assertEqual(len(calls), 2)
+        self.assertIn("response_format", calls[0].kwargs)
+        self.assertNotIn("response_format", calls[1].kwargs)
+
+    def test_groq_complete_json_falls_back_to_fast_model_on_repeat_bad_request(self) -> None:
+        import groq
+        import httpx
+        from clipper.providers.groq_provider import GroqLLM
+
+        req = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+        bad_req = groq.BadRequestError(
+            "json_validate_failed",
+            response=httpx.Response(400, request=req),
+            body={"error": {"code": "json_validate_failed"}},
+        )
+        ok_choice = MagicMock()
+        ok_choice.message.content = '{"ok": "fast"}'
+        ok_resp = MagicMock()
+        ok_resp.choices = [ok_choice]
+        ok_resp.usage.total_tokens = 15
+
+        with patch("groq.Groq") as mock_groq_cls:
+            mock_client = MagicMock()
+            mock_client.chat.completions.create.side_effect = [bad_req, bad_req, ok_resp]
+            mock_groq_cls.return_value = mock_client
+
+            s = Settings(groq_api_key="test-groq-key", groq_strong="strong-m", groq_fast="fast-m")
+            llm = GroqLLM(s)
+            out = llm.complete_json("Generate clip title", tier="strong")
+
+        self.assertEqual(out, {"ok": "fast"})
+        calls = mock_client.chat.completions.create.call_args_list
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls[2].kwargs["model"], "fast-m")
+        self.assertNotIn("response_format", calls[2].kwargs)
+
+    def test_score_windows_with_llm_requests_and_propagates_title(self) -> None:
+        from clipper.selection.fallback import score_windows_with_llm
+
+        captured_prompts = []
+
+        class StubLLM:
+            def complete_json(self, prompt: str, tier: str = "fast") -> Dict[str, Any]:
+                captured_prompts.append(prompt)
+                return {
+                    "scores": [
+                        {
+                            "id": 0,
+                            "score": 0.9,
+                            "title": "Steve Rogers Identity Moment",
+                            "hook": "Are you Steve Rogers?",
+                            "reason": "Strong reveal in the final trailer.",
+                        }
+                    ]
+                }
+
+        windows = [
+            {
+                "start": 10.0,
+                "end": 42.0,
+                "duration": 32.0,
+                "text": "Every kid in this school knows who you are. Are you Steve Rogers?",
+                "first_text": "Every kid in this school knows who you are.",
+            }
+        ]
+        scored = score_windows_with_llm(windows, StubLLM())
+        self.assertEqual(len(scored), 1)
+        self.assertIn('"title"', captured_prompts[0])
+        self.assertEqual(scored[0]["title"], "Steve Rogers Identity Moment")
+        self.assertEqual(scored[0]["hook"], "Are you Steve Rogers?")
+
 
 if __name__ == "__main__":
     unittest.main()

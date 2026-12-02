@@ -1,30 +1,38 @@
-"""Stage S0: Topic extraction from clip transcript."""
+"""Stage S0: Topic extraction from clip transcript and parent video context."""
 
 from __future__ import annotations
 
 import logging
-import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from clipper.seo_grounding import (
+    content_tokens,
+    extract_topic_phrases,
+    extract_video_context,
+)
 
 logger = logging.getLogger(__name__)
 
-S0_PROMPT_TEMPLATE = """You analyse a short video clip transcript. Return ONLY JSON:
+S0_PROMPT_TEMPLATE = """You analyse a short video clip together with its parent video metadata. Return ONLY JSON:
 {{
-  "main_topic": "<2-5 words>",
-  "one_line_summary": "<max 140 chars, factual>",
-  "entities": ["people, brands, shows, places, events named in the clip"],
-  "seed_keywords": ["5-8 phrases a viewer would type to find this clip"],
+  "main_topic": "<2-5 words naming the real subject>",
+  "one_line_summary": "<max 140 chars, factual description of what happens in this clip>",
+  "entities": ["people, movies, shows, brands, characters, places named in the clip or parent title"],
+  "seed_keywords": ["5-8 real search phrases a viewer would type to find this clip"],
   "category": "<one of: gaming, tech, education, entertainment, news, sports, music, lifestyle, business, other>",
   "audience": "<who this is for, 1 line>",
   "language": "{language}",
   "geo": "{geo}",
-  "hook": "<the single most surprising or valuable line in the clip>"
+  "hook": "<the single most compelling spoken line or premise in the clip>"
 }}
-Use only what is in the transcript. Do not guess names that are not spoken.
+Use only facts grounded in the parent video info and clip transcript. Never invent names or claims.
 
-Clip title: {clip_title}
-Clip hook: {clip_hook}
-Source video title: {source_title}
+Parent video title: {source_title}
+Parent channel: {source_channel}
+Parent categories: {source_categories}
+Parent description: {source_description}
+Clip title hint: {clip_title}
+Clip hook hint: {clip_hook}
 Transcript:
 \"\"\"{transcript}\"\"\"
 """
@@ -41,50 +49,51 @@ def _heuristic_topic_extraction(
     geo: str = "IN",
     language: str = "en",
 ) -> Dict[str, Any]:
-    """Deterministic fallback topic extractor when LLM is unavailable."""
-    clip = clip or {}
-    title = str(clip.get("title") or "").strip()
-    hook = str(clip.get("hook") or "").strip()
-    text = (transcript_text or "").strip()
+    """Deterministic grounded topic extractor when LLM is unavailable."""
+    ctx = extract_video_context(clip, transcript_text, language=language or "en")
+    phrases = extract_topic_phrases(ctx.transcript_text, context=ctx, n=12)
+    top_words = content_tokens(f"{ctx.clean_source_title} {ctx.transcript_text}", include_weak=False)[:8]
 
-    # Extract capitalized proper noun sequences as candidate entities
-    cap_words = re.findall(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*\b", text)
-    entities: List[str] = []
-    for ent in cap_words:
-        if ent.lower() not in {"the", "this", "that", "there", "they", "here", "when", "what"}:
-            if ent not in entities:
-                entities.append(ent)
-        if len(entities) >= 5:
-            break
-
-    # Seed keywords
-    words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", text) if len(w) > 3]
-    top_words = list(dict.fromkeys(words))[:8]
-
-    # Main topic
-    if title:
-        main_topic = " ".join(title.split()[:4])
-    elif hook:
-        main_topic = " ".join(hook.split()[:4])
+    if ctx.entities and len(ctx.entities[0].split()) <= 4:
+        main_topic = ctx.entities[0]
+    elif ctx.clean_source_title:
+        main_topic = " ".join(ctx.clean_source_title.split()[:4])
+    elif phrases:
+        main_topic = phrases[0]
+    elif ctx.clip_title:
+        main_topic = " ".join(ctx.clip_title.split()[:4])
     elif top_words:
         main_topic = " ".join(top_words[:3])
     else:
-        main_topic = "video insight"
+        main_topic = "video clip"
 
-    seed_keywords = [f"{main_topic} {w}" for w in top_words[:5]] if top_words else [main_topic]
+    seed_keywords: List[str] = []
+    for cand in [*phrases[:5], *ctx.entities[:3], main_topic]:
+        clean = " ".join(str(cand).split()).strip()
+        if clean and clean.lower() not in {s.lower() for s in seed_keywords}:
+            seed_keywords.append(clean)
+        if len(seed_keywords) >= 8:
+            break
 
-    summary = (hook or (text[:130] if text else title) or "Clip summary")[:140]
+    summary = (
+        ctx.clip_hook
+        or (ctx.transcript_text.split(".")[0] if "." in ctx.transcript_text else ctx.transcript_text[:130])
+        or ctx.clean_source_title
+        or main_topic
+    )[:140]
 
     return {
-        "main_topic": main_topic[:50],
+        "main_topic": main_topic[:60],
         "one_line_summary": summary,
-        "entities": entities,
-        "seed_keywords": seed_keywords[:8],
-        "category": "lifestyle",
-        "audience": "Viewers interested in short-form insights",
+        "entities": list(ctx.entities),
+        "seed_keywords": seed_keywords or [main_topic],
+        "category": ctx.category,
+        "audience": f"Viewers interested in {main_topic}",
         "language": language or "en",
         "geo": geo or "IN",
-        "hook": (hook or (text.split(".")[0] if "." in text else text[:80]) or main_topic)[:100],
+        "hook": (ctx.clip_hook or summary)[:120],
+        "source_title": ctx.clean_source_title or ctx.source_title,
+        "source_description": ctx.source_description,
     }
 
 
@@ -95,24 +104,20 @@ def extract_topic(
     geo: str = "IN",
     language: str = "en",
 ) -> Dict[str, Any]:
-    """
-    Execute stage S0: Extract structured topic information from transcript.
-
-    Returns:
-        Dict matching S0 schema.
-    """
+    """Execute stage S0: Extract structured topic information from transcript + parent context."""
     clip = clip or {}
     if llm is None:
         return _heuristic_topic_extraction(clip, transcript_text, geo=geo, language=language)
 
-    clip_title = str(clip.get("title") or "")
-    clip_hook = str(clip.get("hook") or "")
-    source_title = str(clip.get("source_title") or clip.get("video_title") or "")
+    ctx = extract_video_context(clip, transcript_text, language=language or "en")
     prompt = S0_PROMPT_TEMPLATE.format(
-        clip_title=clip_title,
-        clip_hook=clip_hook,
-        source_title=source_title,
-        transcript=transcript_text[:3500],
+        source_title=ctx.clean_source_title or ctx.source_title or "(Unknown)",
+        source_channel=ctx.source_channel or "(Unknown)",
+        source_categories=", ".join(ctx.source_categories) or "(None)",
+        source_description=ctx.source_description or "(None)",
+        clip_title=ctx.clip_title,
+        clip_hook=ctx.clip_hook,
+        transcript=ctx.transcript_text[:3500] or ctx.clean_source_title,
         language=language or "en",
         geo=geo or "IN",
     )
@@ -126,20 +131,23 @@ def extract_topic(
         if not main_topic:
             raise ValueError("Missing main_topic in LLM response")
 
-        category = str(data.get("category") or "other").lower().strip()
+        category = str(data.get("category") or ctx.category or "other").lower().strip()
         if category not in VALID_CATEGORIES:
-            category = "other"
+            category = ctx.category
 
-        summary = str(data.get("one_line_summary") or data.get("above_the_fold") or data.get("youtube_description") or "")[:140]
-        entities = [str(e).strip() for e in (data.get("entities") or data.get("alternate_names") or []) if str(e).strip()]
+        summary = str(
+            data.get("one_line_summary") or data.get("above_the_fold") or data.get("youtube_description") or ""
+        )[:140]
+        raw_entities = [str(e).strip() for e in (data.get("entities") or data.get("alternate_names") or []) if str(e).strip()]
+        entities = list(dict.fromkeys([*raw_entities, *ctx.entities]))[:10]
         seeds = [str(s).strip() for s in (data.get("seed_keywords") or data.get("keywords") or []) if str(s).strip()]
-        audience = str(data.get("audience") or "Interested viewers")[:120]
-        hook = str(data.get("hook") or clip_hook or main_topic)[:120]
+        audience = str(data.get("audience") or f"Viewers interested in {main_topic}")[:120]
+        hook = str(data.get("hook") or ctx.clip_hook or main_topic)[:120]
         lang = str(data.get("language") or language or "en").strip().lower()
 
         return {
             "main_topic": main_topic[:60],
-            "one_line_summary": summary or clip_hook or main_topic,
+            "one_line_summary": summary or ctx.clip_hook or main_topic,
             "entities": entities,
             "seed_keywords": seeds or [main_topic],
             "category": category,
@@ -147,6 +155,8 @@ def extract_topic(
             "language": lang,
             "geo": geo,
             "hook": hook,
+            "source_title": ctx.clean_source_title or ctx.source_title,
+            "source_description": ctx.source_description,
         }
     except Exception as exc:
         logger.warning("[s0_topic] LLM topic extraction failed (%s); using heuristic.", exc)

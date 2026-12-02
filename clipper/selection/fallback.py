@@ -121,10 +121,14 @@ def score_windows_with_llm(
             "- Hook strength in the first 3 seconds\n"
             "- Self-contained clarity (understandable without full context)\n"
             "- Viewer payoff and emotional/insight value\n\n"
+            "For each item return:\n"
+            "- title: concise 4-7 word title capturing what happens in the excerpt (no '#' or ALL CAPS)\n"
+            "- hook: the actual spoken opening hook or punchy premise (never meta-commentary like 'Opening with a question')\n"
+            "- reason: one concise sentence explaining why this moment works or fails\n\n"
             "Candidate excerpts:\n"
             + "\n\n".join(items_text)
             + "\n\nReturn ONLY JSON:\n"
-            '{"scores": [{"id": 0, "score": 0.85, "hook": "<opening hook>", "reason": "<one sentence>"}]}'
+            '{"scores": [{"id": 0, "score": 0.85, "title": "<concise clip title>", "hook": "<spoken hook or premise>", "reason": "<one sentence>"}]}'
         )
 
         batch_scores: Dict[int, Dict[str, Any]] = {}
