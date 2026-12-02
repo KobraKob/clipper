@@ -34,7 +34,6 @@ import {
   PlayGlyph,
   RefreshGlyph,
   ScissorsGlyph,
-  SparklesGlyph,
 } from "@/components/StudioIcons";
 import { useCompositionPreview } from "@/hooks/useCompositionPreview";
 import { useCropPointerInteraction } from "@/hooks/useCropPointerInteraction";
@@ -84,6 +83,8 @@ type ActiveSource = {
   label: string;
 };
 
+type ActiveSettingsPanel = "regions" | "layout" | "cut" | "audio";
+
 type DualFocusCropEditorProps = {
   initialJobId?: string;
   initialFileName?: string;
@@ -98,7 +99,7 @@ export function DualFocusCropEditor({
   const [sources, setSources] = useState<DualFocusSourceOption[]>([]);
   const [sourcesError, setSourcesError] = useState("");
   const [sourcePickerOpen, setSourcePickerOpen] = useState(!initialJobId && !initialFileName);
-  const [activeSettingsPanel, setActiveSettingsPanel] = useState<"regions" | "layout" | "cut" | "audio">("regions");
+  const [activeSettingsPanel, setActiveSettingsPanel] = useState<ActiveSettingsPanel>("regions");
   const [activeSource, setActiveSource] = useState<ActiveSource | null>(() => {
     if (initialJobId) {
       return { kind: "job", jobId: initialJobId, label: `Job ${initialJobId.slice(-6)}` };
@@ -1131,9 +1132,7 @@ export function DualFocusCropEditor({
                 <SegmentedControl
                   label="Editing controls"
                   value={activeSettingsPanel}
-                  onChange={(value) =>
-                    setActiveSettingsPanel(value as "regions" | "layout" | "cut" | "audio")
-                  }
+                  onChange={(value) => setActiveSettingsPanel(value as ActiveSettingsPanel)}
                   size="sm"
                   layout="fill"
                 >
