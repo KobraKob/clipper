@@ -5,13 +5,13 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
-import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { FileInput } from "@astryxdesign/core/FileInput";
 import { Grid } from "@astryxdesign/core/Grid";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
+import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { Selector } from "@astryxdesign/core/Selector";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
@@ -34,7 +34,6 @@ import {
   PlayGlyph,
   RefreshGlyph,
   ScissorsGlyph,
-  SparklesGlyph,
 } from "@/components/StudioIcons";
 import { useCompositionPreview } from "@/hooks/useCompositionPreview";
 import { useCropPointerInteraction } from "@/hooks/useCropPointerInteraction";
@@ -84,6 +83,8 @@ type ActiveSource = {
   label: string;
 };
 
+type ActiveSettingsPanel = "regions" | "layout" | "cut" | "audio";
+
 type DualFocusCropEditorProps = {
   initialJobId?: string;
   initialFileName?: string;
@@ -97,6 +98,8 @@ export function DualFocusCropEditor({
 
   const [sources, setSources] = useState<DualFocusSourceOption[]>([]);
   const [sourcesError, setSourcesError] = useState("");
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(!initialJobId && !initialFileName);
+  const [activeSettingsPanel, setActiveSettingsPanel] = useState<ActiveSettingsPanel>("regions");
   const [activeSource, setActiveSource] = useState<ActiveSource | null>(() => {
     if (initialJobId) {
       return { kind: "job", jobId: initialJobId, label: `Job ${initialJobId.slice(-6)}` };
@@ -435,6 +438,7 @@ export function DualFocusCropEditor({
         fileName: uploaded.fileName,
         label: uploaded.originalName,
       });
+      setSourcePickerOpen(false);
       toast({ body: `Uploaded ${uploaded.originalName}`, uniqueID: "df-upload" });
       void refreshSources();
     } catch (err) {
@@ -476,6 +480,7 @@ export function DualFocusCropEditor({
       jobId: match.jobId,
       label: match.label,
     });
+    setSourcePickerOpen(false);
     if (match.dualFocusSettings) {
       loadSettings(match.dualFocusSettings);
       setLastSavedSettingsKey(serializeDraftSettings(match.dualFocusSettings));
@@ -846,52 +851,73 @@ export function DualFocusCropEditor({
         />
       </Card>
 
-      {/* Source Loader Card */}
-      <Card padding={4} variant="default">
-        <Grid columns={{ minWidth: 260, max: 2 }} gap={4} align="end">
-          <FileInput
-            label="Upload video for Dual Focus Crop"
-            description="MP4, MOV, MKV, WebM, M4V, AVI, or FLV. Preview opens immediately in browser."
-            mode="dropzone"
-            accept="video/*,.mp4,.mov,.mkv,.webm,.m4v,.avi,.flv"
-            maxSize={MAX_VIDEO_BYTES}
-            value={selectedFile}
-            onChange={(files) => void handleUploadFiles(files)}
-            isLoading={uploading}
-            placeholder="Drop source video here or browse"
-            status={
-              uploadError
-                ? { type: "error", message: uploadError }
-                : uploading
-                  ? { type: "warning", message: "Streaming upload to workspace…" }
-                  : activeSource?.kind === "upload"
-                    ? { type: "success", message: `Ready: ${activeSource.label}` }
-                    : undefined
-            }
-            statusVariant="detached"
-          />
-
-          <VStack gap={3}>
-            <Selector
-              label="Or open an existing workspace video"
-              description={
-                sources.length > 0
-                  ? `${sources.length} workspace sources available`
-                  : "Upload a video or run a Clipper job first"
-              }
-              value={selectedExistingValue}
-              onChange={handleSelectExistingSource}
-              isDisabled={sources.length === 0}
-              options={
-                sources.length > 0
-                  ? sources.map((item) => ({ value: item.id, label: item.label }))
-                  : [{ value: "", label: "No existing workspace videos found" }]
-              }
-              width="100%"
+      {/* Compact source picker: stays collapsed after a source is selected */}
+      <Card padding={3} variant="default">
+        <VStack gap={sourcePickerOpen || !activeSource ? 3 : 0}>
+          <HStack justify="between" align="center" wrap="wrap" gap={2}>
+            <VStack gap={0.5}>
+              <Text type="label" color="secondary">
+                SOURCE VIDEO
+              </Text>
+              <Text type="supporting" size="sm" color="secondary">
+                {activeSource?.label || selectedFile?.name || "Choose a video to begin editing"}
+              </Text>
+            </VStack>
+            <Button
+              label={sourcePickerOpen ? "Close source picker" : "Change source"}
+              variant="secondary"
+              size="sm"
+              onClick={() => setSourcePickerOpen((open) => !open)}
             />
-            {sourcesError ? <Banner status="warning" title={sourcesError} /> : null}
-          </VStack>
-        </Grid>
+          </HStack>
+
+          {sourcePickerOpen || !activeSource ? (
+            <Grid columns={{ minWidth: 260, max: 2 }} gap={3} align="end">
+              <FileInput
+                label="Upload video"
+                description="MP4, MOV, MKV, WebM, M4V, AVI, or FLV."
+                mode="dropzone"
+                accept="video/*,.mp4,.mov,.mkv,.webm,.m4v,.avi,.flv"
+                maxSize={MAX_VIDEO_BYTES}
+                value={selectedFile}
+                onChange={(files) => void handleUploadFiles(files)}
+                isLoading={uploading}
+                placeholder="Drop source video here or browse"
+                status={
+                  uploadError
+                    ? { type: "error", message: uploadError }
+                    : uploading
+                      ? { type: "warning", message: "Streaming upload to workspace…" }
+                      : activeSource?.kind === "upload"
+                        ? { type: "success", message: `Ready: ${activeSource.label}` }
+                        : undefined
+                }
+                statusVariant="detached"
+              />
+
+              <VStack gap={2}>
+                <Selector
+                  label="Or open an existing workspace video"
+                  description={
+                    sources.length > 0
+                      ? `${sources.length} workspace sources available`
+                      : "Upload a video or run a Clipper job first"
+                  }
+                  value={selectedExistingValue}
+                  onChange={handleSelectExistingSource}
+                  isDisabled={sources.length === 0}
+                  options={
+                    sources.length > 0
+                      ? sources.map((item) => ({ value: item.id, label: item.label }))
+                      : [{ value: "", label: "No existing workspace videos found" }]
+                  }
+                  width="100%"
+                />
+                {sourcesError ? <Banner status="warning" title={sourcesError} /> : null}
+              </VStack>
+            </Grid>
+          ) : null}
+        </VStack>
       </Card>
 
       {isPortraitOrSquare ? (
@@ -1024,11 +1050,10 @@ export function DualFocusCropEditor({
         </Card>
       ) : null}
 
-      {/* Main Workspace */}
+      {/* Focused editing workspace */}
       {videoSrc ? (
-        <HStack gap={5} align="start" wrap="wrap">
-          {/* Left: Source Video Preview & Timeline */}
-          <VStack gap={4} className="min-w-0 flex-[1.618_1_520px]">
+        <HStack gap={4} align="start" wrap="wrap">
+          <VStack gap={3} className="min-w-0 flex-[1.55_1_520px]">
             <SourceVideoPreview
               videoRef={videoRef}
               containerRef={overlayContainerRef}
@@ -1080,72 +1105,116 @@ export function DualFocusCropEditor({
                 <HStack gap={2} align="center">
                   <Icon icon={FilmGlyph} size="xsm" color="secondary" />
                   <Text type="code" size="2xs" color="secondary" hasTabularNumbers>
-                    Source: {sourceMeta.width} × {sourceMeta.height}
+                    {sourceMeta.width} × {sourceMeta.height}
                   </Text>
                 </HStack>
-                <HStack gap={2} align="center">
-                  <Icon icon={SparklesGlyph} size="xsm" color="accent" />
-                  <Text type="supporting" size="2xs" color="secondary">
-                    Drag rectangles to reposition · drag handles to resize · overlapping regions allowed
-                  </Text>
-                </HStack>
+                <Text type="supporting" size="2xs" color="secondary">
+                  Drag to move · use handles to resize · select a region to edit its values
+                </Text>
               </HStack>
             </Card>
           </VStack>
 
-          {/* Right: Vertical Output Preview, Region Controls & Composition Settings */}
-          <VStack gap={4} className="w-full min-w-0 flex-[1_1_360px]">
+          <VStack
+            gap={3}
+            className="w-full min-w-0 flex-[1_1_360px] xl:sticky xl:top-4 xl:self-start"
+          >
             <CompositionPreview
               canvasRef={canvasRef}
               settings={settings}
               hasVideoFrame={hasVideoFrame}
               previewError={previewError}
+              maxPreviewWidth={180}
             />
 
-            <RegionSettingsPanel
-              regions={settings.regions}
-              selectedRegion={selectedRegion}
-              sourceWidth={sourceMeta.width}
-              sourceHeight={sourceMeta.height}
-              minWidth={minBounds.minWidth}
-              minHeight={minBounds.minHeight}
-              onSelectRegion={setSelectedRegion}
-              onUpdateField={updateRegionNumericField}
-              onChangeLabel={setRegionLabel}
-              onResetRegion={resetRegion}
-            />
+            <Card padding={3} variant="default">
+              <VStack gap={3}>
+                <SegmentedControl
+                  label="Editing controls"
+                  value={activeSettingsPanel}
+                  onChange={(value) => setActiveSettingsPanel(value as ActiveSettingsPanel)}
+                  size="sm"
+                  layout="fill"
+                >
+                  <SegmentedControlItem value="regions" label="Regions" />
+                  <SegmentedControlItem value="layout" label="Layout" />
+                  <SegmentedControlItem value="cut" label="Cut" />
+                  <SegmentedControlItem value="audio" label="Audio" />
+                </SegmentedControl>
 
-            <Divider />
+                <VStack gap={3} className="xl:max-h-[min(46vh,30rem)] xl:overflow-y-auto xl:pr-1">
+                  {activeSettingsPanel === "regions" ? (
+                    <RegionSettingsPanel
+                      regions={settings.regions}
+                      selectedRegion={selectedRegion}
+                      sourceWidth={sourceMeta.width}
+                      sourceHeight={sourceMeta.height}
+                      minWidth={minBounds.minWidth}
+                      minHeight={minBounds.minHeight}
+                      bare
+                      onSelectRegion={setSelectedRegion}
+                      onUpdateField={updateRegionNumericField}
+                      onChangeLabel={setRegionLabel}
+                      onResetRegion={resetRegion}
+                    />
+                  ) : null}
 
-            <CutOptionsPanel
-              options={cutOptions}
-              onChange={updateCutOptions}
-              soundtrackFile={soundtrackFile}
-              soundtrackName={soundtrackName}
-              soundtrackPreviewUrl={soundtrackPreviewUrl}
-              soundtrackDuration={soundtrackDuration}
-              uploadingSoundtrack={uploadingSoundtrack}
-              soundtrackError={soundtrackError}
-              onSoundtrackFiles={(files) => void handleSoundtrackFiles(files)}
-              onSoundtrackMetadata={handleSoundtrackMetadata}
-              onClearSoundtrack={handleClearSoundtrack}
-            />
+                  {activeSettingsPanel === "layout" ? (
+                    <CompositionControls
+                      settings={settings}
+                      duration={sourceMeta.duration}
+                      allowTrim={cutOptions.renderMode === "single"}
+                      encoder={encoder}
+                      loudnorm={loudnorm}
+                      bare
+                      section="all"
+                      onChangeComposition={updateComposition}
+                      onChangeOutput={updateOutput}
+                      onChangeTrim={updateTrim}
+                      onSwapRegions={swapRegions}
+                      onChangeEncoder={setEncoder}
+                      onChangeLoudnorm={setLoudnorm}
+                    />
+                  ) : null}
 
-            <Divider />
+                  {activeSettingsPanel === "cut" ? (
+                    <CutOptionsPanel
+                      options={cutOptions}
+                      bare
+                      section="cut"
+                      onChange={updateCutOptions}
+                      soundtrackFile={soundtrackFile}
+                      soundtrackName={soundtrackName}
+                      soundtrackPreviewUrl={soundtrackPreviewUrl}
+                      soundtrackDuration={soundtrackDuration}
+                      uploadingSoundtrack={uploadingSoundtrack}
+                      soundtrackError={soundtrackError}
+                      onSoundtrackFiles={(files) => void handleSoundtrackFiles(files)}
+                      onSoundtrackMetadata={handleSoundtrackMetadata}
+                      onClearSoundtrack={handleClearSoundtrack}
+                    />
+                  ) : null}
 
-            <CompositionControls
-              settings={settings}
-              duration={sourceMeta.duration}
-              allowTrim={cutOptions.renderMode === "single"}
-              encoder={encoder}
-              loudnorm={loudnorm}
-              onChangeComposition={updateComposition}
-              onChangeOutput={updateOutput}
-              onChangeTrim={updateTrim}
-              onSwapRegions={swapRegions}
-              onChangeEncoder={setEncoder}
-              onChangeLoudnorm={setLoudnorm}
-            />
+                  {activeSettingsPanel === "audio" ? (
+                    <CutOptionsPanel
+                      options={cutOptions}
+                      bare
+                      section="audio"
+                      onChange={updateCutOptions}
+                      soundtrackFile={soundtrackFile}
+                      soundtrackName={soundtrackName}
+                      soundtrackPreviewUrl={soundtrackPreviewUrl}
+                      soundtrackDuration={soundtrackDuration}
+                      uploadingSoundtrack={uploadingSoundtrack}
+                      soundtrackError={soundtrackError}
+                      onSoundtrackFiles={(files) => void handleSoundtrackFiles(files)}
+                      onSoundtrackMetadata={handleSoundtrackMetadata}
+                      onClearSoundtrack={handleClearSoundtrack}
+                    />
+                  ) : null}
+                </VStack>
+              </VStack>
+            </Card>
           </VStack>
         </HStack>
       ) : (
