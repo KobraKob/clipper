@@ -135,38 +135,28 @@ export const PROVIDER_OPTIONS: { value: Provider; label: string }[] = [
 export const GEMINI_MODEL_OPTIONS: { value: string; label: string; description: string }[] = [
   {
     value: "auto",
-    label: "Auto (Flash + Pro)",
-    description: "Gemini 2.5 Flash for screening and 2.5 Pro for ranking & SEO",
+    label: "Auto (3.5 Flash-Lite + 3 Flash)",
+    description: "Gemini 3.5 Flash-Lite for screening and Gemini 3 Flash for ranking & SEO",
   },
   {
-    value: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash",
+    value: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite",
     description: "Fast, reliable JSON scoring and metadata",
-  },
-  {
-    value: "gemini-2.5-flash-lite",
-    label: "Gemini 2.5 Flash-Lite",
-    description: "Ultra-low latency lightweight model",
-  },
-  {
-    value: "gemini-2.5-pro",
-    label: "Gemini 2.5 Pro",
-    description: "Deep reasoning for complex hooks and SEO",
   },
   {
     value: "gemini-3-flash-preview",
     label: "Gemini 3 Flash (Preview)",
-    description: "Next-gen fast preview model",
+    description: "Strong reasoning & fast JSON completions",
   },
   {
-    value: "gemini-3.1-pro-preview",
-    label: "Gemini 3.1 Pro (Preview)",
-    description: "Next-gen pro preview model",
+    value: "gemini-flash-lite-latest",
+    label: "Gemini Flash-Lite Latest",
+    description: "Rolling latest Flash-Lite alias",
   },
   {
     value: "gemini-3.5-flash",
     label: "Gemini 3.5 Flash",
-    description: "High-speed Gemini 3.5 Flash tier",
+    description: "Balanced Gemini 3.5 Flash tier",
   },
   {
     value: "gemini-3.8-flash",
@@ -174,19 +164,24 @@ export const GEMINI_MODEL_OPTIONS: { value: string; label: string; description: 
     description: "Latest Gemini 3.x Flash tier",
   },
   {
-    value: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen",
-    description: "Gemini 4 generation model",
-  },
-  {
     value: "gemini-flash-latest",
     label: "Gemini Flash Latest",
     description: "Rolling latest Flash alias",
   },
   {
+    value: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    description: "Gemini 4 generation model",
+  },
+  {
+    value: "gemini-3.1-pro-preview",
+    label: "Gemini 3.1 Pro (Preview)",
+    description: "Pro preview model (requires paid tier quota)",
+  },
+  {
     value: "gemini-pro-latest",
     label: "Gemini Pro Latest",
-    description: "Rolling latest Pro alias",
+    description: "Rolling latest Pro alias (requires paid tier quota)",
   },
 ];
 

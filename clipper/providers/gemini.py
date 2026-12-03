@@ -18,11 +18,13 @@ from .retry import with_retry
 logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_GEMINI_FAST_MODEL = "gemini-2.5-flash"
-DEFAULT_GEMINI_STRONG_MODEL = "gemini-2.5-pro"
+DEFAULT_GEMINI_FAST_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_STRONG_MODEL = "gemini-3-flash-preview"
 FALLBACK_GEMINI_MODELS = (
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-flash-lite-latest",
+    "gemini-3.8-flash",
     "gemini-flash-latest",
 )
 
@@ -191,23 +193,33 @@ class GeminiLLM:
                 )
                 return self._post_generate(target_model, plain_prompt, use_json_mime=False)
 
+        current_model = model
+
         def call_primary() -> Dict[str, Any]:
+            nonlocal current_model
             try:
-                return attempt(model)
+                return attempt(current_model)
             except _GeminiModelNotFoundError as not_found:
+                last_retry_err: GeminiRetryableError | None = None
                 for fb in FALLBACK_GEMINI_MODELS:
-                    if _normalize_model_id(fb) == _normalize_model_id(model):
+                    if _normalize_model_id(fb) == _normalize_model_id(current_model):
                         continue
                     try:
                         logger.warning(
                             "[gemini] Model %r unavailable (%s); falling back to %r.",
-                            model,
+                            current_model,
                             not_found,
                             fb,
                         )
+                        current_model = fb
                         return attempt(fb)
                     except _GeminiModelNotFoundError:
                         continue
+                    except GeminiRetryableError as retry_err:
+                        last_retry_err = retry_err
+                        continue
+                if last_retry_err is not None:
+                    raise last_retry_err
                 raise RuntimeError(str(not_found)) from not_found
 
         try:

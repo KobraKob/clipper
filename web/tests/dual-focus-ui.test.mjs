@@ -91,7 +91,7 @@ test("CutOptionsPanel renders render-mode, clip count, captions presets, templat
         ...DEFAULT_DUAL_FOCUS_CUT_OPTIONS,
         renderMode: "ai_clips",
         provider: "gemini",
-        geminiModel: "gemini-2.5-flash",
+        geminiModel: "gemini-3.5-flash-lite",
         captions: true,
       },
       onChange: () => {},
@@ -107,7 +107,7 @@ test("CutOptionsPanel renders render-mode, clip count, captions presets, templat
     }),
   );
   assert.match(geminiHtml, /Gemini model/);
-  assert.match(geminiHtml, /Gemini 2\.5 Flash/);
+  assert.match(geminiHtml, /Gemini 3\.5 Flash-Lite/);
 });
 
 test("CropRegionOverlay renders both independent regions and all 8 accessible resize handles for selected region", () => {

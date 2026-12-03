@@ -185,7 +185,7 @@ class TestGeminiProvider(unittest.TestCase):
         llm = GeminiLLM(pinned)
         out = llm.complete_json("Score", tier="strong")
         self.assertEqual(out, {"fallback": "flash"})
-        self.assertIn("/models/gemini-2.5-flash:generateContent", mock_post.call_args_list[1].args[0])
+        self.assertIn("/models/gemini-3.5-flash-lite:generateContent", mock_post.call_args_list[1].args[0])
 
     @patch("clipper.providers.openrouter.OpenRouterLLM")
     @patch("clipper.providers.gemini.GeminiLLM")

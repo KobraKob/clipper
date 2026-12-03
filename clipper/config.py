@@ -68,8 +68,8 @@ class Settings:
     # Google AI Studio (Gemini API)
     gemini_api_key: str = _env("GEMINI_API_KEY", _env("GOOGLE_AI_STUDIO_API_KEY", ""))
     gemini_model: str = _env("GEMINI_MODEL", "")
-    gemini_fast: str = _env("GEMINI_FAST_MODEL", "gemini-2.5-flash")
-    gemini_strong: str = _env("GEMINI_STRONG_MODEL", "gemini-2.5-pro")
+    gemini_fast: str = _env("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite")
+    gemini_strong: str = _env("GEMINI_STRONG_MODEL", "gemini-3-flash-preview")
     gemini_base_url: str = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
 
     # Scoring & candidate constraints

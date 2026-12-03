@@ -154,7 +154,7 @@ test("createJob supports gemini provider and validated llmModel selection", asyn
     sourceUrl: "https://www.youtube.com/watch?v=gemini-sample",
     clipCount: 2,
     provider: "gemini",
-    llmModel: "gemini-2.5-flash",
+    llmModel: "gemini-3.5-flash-lite",
     vertical: true,
     captions: true,
   });
@@ -162,7 +162,7 @@ test("createJob supports gemini provider and validated llmModel selection", asyn
   try {
     assert.ok(job.id);
     assert.equal(job.provider, "gemini");
-    assert.equal(job.llmModel, "gemini-2.5-flash");
+    assert.equal(job.llmModel, "gemini-3.5-flash-lite");
   } finally {
     await deleteJob(job.id);
   }

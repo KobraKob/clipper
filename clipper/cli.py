@@ -74,7 +74,7 @@ def run(
         None, "--provider", "-p", help="Provider switch ('local', 'groq', 'openrouter', or 'gemini'). Overrides .env."
     ),
     model: Optional[str] = typer.Option(
-        None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash, gemini-2.5-pro)."
+        None, "--model", help="Optional LLM model override (e.g. gemini-3.5-flash-lite, gemini-3-flash-preview)."
     ),
     vertical: bool = typer.Option(
         True, "--vertical/--no-vertical", help="Reframe clips into 9:16 vertical video with face tracking."
@@ -421,7 +421,7 @@ def score_only(
     transcript_file: str = typer.Argument(..., help="Path to existing transcript.json."),
     clips: int = typer.Option(5, "--clips", "-n", min=1, max=10, help="Number of clips to select (1–10)."),
     provider: Optional[str] = typer.Option(None, "--provider", "-p", help="LLM Provider ('local', 'groq', 'openrouter', or 'gemini')."),
-    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash)."),
+    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-3.5-flash-lite)."),
 ) -> None:
     """Score candidates from an existing transcript.json without video re-encoding."""
     p = pathlib.Path(transcript_file)
@@ -533,7 +533,7 @@ def dual_focus(
     captions: bool = typer.Option(False, "--captions/--no-captions", help="Transcribe speech and burn animated captions."),
     caption_style: Optional[str] = typer.Option(None, "--caption-style", "-s", help="Caption preset key when --captions is enabled."),
     provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Transcription/AI provider override: local | groq | openrouter | gemini."),
-    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash)."),
+    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-3.5-flash-lite)."),
     hook_overlay: bool = typer.Option(False, "--hook-overlay/--no-hook-overlay", help="Burn opening label headline for first 2.5s."),
     progress_bar: bool = typer.Option(False, "--progress-bar/--no-progress-bar", help="Render animated bottom progress bar."),
     template: str = typer.Option("none", "--template", help="Social frame: none | x | instagram | headline."),
