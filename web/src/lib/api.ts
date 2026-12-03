@@ -125,6 +125,80 @@ export async function rerenderClip(
   return res.json();
 }
 
+export const PROVIDER_OPTIONS: { value: Provider; label: string }[] = [
+  { value: "local", label: "Local" },
+  { value: "groq", label: "Groq" },
+  { value: "openrouter", label: "OpenRouter" },
+  { value: "gemini", label: "Gemini" },
+];
+
+export const GEMINI_MODEL_OPTIONS: { value: string; label: string; description: string }[] = [
+  {
+    value: "auto",
+    label: "Auto (Flash + Pro)",
+    description: "Gemini 2.5 Flash for screening and 2.5 Pro for ranking & SEO",
+  },
+  {
+    value: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
+    description: "Fast, reliable JSON scoring and metadata",
+  },
+  {
+    value: "gemini-2.5-flash-lite",
+    label: "Gemini 2.5 Flash-Lite",
+    description: "Ultra-low latency lightweight model",
+  },
+  {
+    value: "gemini-2.5-pro",
+    label: "Gemini 2.5 Pro",
+    description: "Deep reasoning for complex hooks and SEO",
+  },
+  {
+    value: "gemini-3-flash-preview",
+    label: "Gemini 3 Flash (Preview)",
+    description: "Next-gen fast preview model",
+  },
+  {
+    value: "gemini-3.1-pro-preview",
+    label: "Gemini 3.1 Pro (Preview)",
+    description: "Next-gen pro preview model",
+  },
+  {
+    value: "gemini-3.5-flash",
+    label: "Gemini 3.5 Flash",
+    description: "High-speed Gemini 3.5 Flash tier",
+  },
+  {
+    value: "gemini-3.8-flash",
+    label: "Gemini 3.8 Flash",
+    description: "Latest Gemini 3.x Flash tier",
+  },
+  {
+    value: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen",
+    description: "Gemini 4 generation model",
+  },
+  {
+    value: "gemini-flash-latest",
+    label: "Gemini Flash Latest",
+    description: "Rolling latest Flash alias",
+  },
+  {
+    value: "gemini-pro-latest",
+    label: "Gemini Pro Latest",
+    description: "Rolling latest Pro alias",
+  },
+];
+
+export function formatProviderLabel(provider: Provider, llmModel?: string): string {
+  const base = PROVIDER_OPTIONS.find((item) => item.value === provider)?.label ?? provider;
+  if (provider === "gemini" && llmModel && llmModel !== "auto") {
+    const modelLabel = GEMINI_MODEL_OPTIONS.find((item) => item.value === llmModel)?.label ?? llmModel;
+    return `${base} (${modelLabel})`;
+  }
+  return base;
+}
+
 export function providerNote(provider: Provider): string {
   if (provider === "local") {
     return "Audio and scoring stay on this machine.";
@@ -132,7 +206,10 @@ export function providerNote(provider: Provider): string {
   if (provider === "openrouter") {
     return "LLM scoring powered by OpenRouter (NVIDIA Nemotron 3 Ultra 550B). Audio transcribed via Groq/Whisper.";
   }
-  return "Audio and transcript text are sent to Groq. Use local for private material.";
+  if (provider === "gemini") {
+    return "LLM scoring powered by Google AI Studio (Gemini). Audio transcribed via Groq/Whisper.";
+  }
+  return "Audio and transcript text are sent to Groq (falls back to Gemini/OpenRouter when configured). Use local for private material.";
 }
 
 export async function publishClip(

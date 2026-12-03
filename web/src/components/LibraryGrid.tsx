@@ -40,7 +40,7 @@ import {
   ScissorsGlyph,
   TrashGlyph,
 } from "@/components/StudioIcons";
-import { deleteJob, fetchJobs } from "@/lib/api";
+import { deleteJob, fetchJobs, formatProviderLabel } from "@/lib/api";
 import { PIPELINE_STAGES, type JobView } from "@/lib/types";
 
 type LibraryFilter = "all" | "ready" | "processing" | "failed";
@@ -224,6 +224,7 @@ export function LibraryGrid() {
         job.id.toLowerCase().includes(q) ||
         job.source.toLowerCase().includes(q) ||
         job.provider.toLowerCase().includes(q) ||
+        (job.llmModel || "").toLowerCase().includes(q) ||
         job.clips.some((c) => c.title.toLowerCase().includes(q))
       );
     });
@@ -348,7 +349,7 @@ export function LibraryGrid() {
             {sourceDisplay(row)}
           </Link>
           <Text type="code" color="secondary">
-            {row.id.slice(0, 8)} · {row.provider}
+            {row.id.slice(0, 8)} · {formatProviderLabel(row.provider, row.llmModel)}
           </Text>
         </VStack>
       ),
@@ -744,7 +745,7 @@ export function LibraryGrid() {
                         <Text type="supporting">{score > 0 ? String(score) : "—"}</Text>
                       </MetadataListItem>
                       <MetadataListItem label="Provider">
-                        <Text type="supporting">{job.provider}</Text>
+                        <Text type="supporting">{formatProviderLabel(job.provider, job.llmModel)}</Text>
                       </MetadataListItem>
                     </MetadataList>
                   </VStack>

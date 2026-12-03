@@ -18,7 +18,7 @@ Chop Shop takes podcasts, interviews, streams, lectures, and other long videos; 
 | Repository | [KobraKob/clipper](https://github.com/KobraKob/clipper) |
 | Web app | Next.js App Router |
 | Processing engine | Python, FFmpeg, yt-dlp |
-| AI providers | Local Ollama + faster-whisper, Groq, OpenRouter |
+| AI providers | Local Ollama + faster-whisper, Groq, Google AI Studio (Gemini), OpenRouter |
 | Output | MP4 clips, vertical 9:16 or original/horizontal layouts |
 | Publishing | YouTube, Instagram; optional Supabase-backed scheduling |
 | Design | Astryx-based interface and Chop Shop visual system |
@@ -123,7 +123,7 @@ The web studio and Python media engine are separate processes. Keep both availab
 - FFmpeg and ffprobe available on your system PATH
 - Ollama for a fully local language-model workflow
 - Optional: NVIDIA CUDA-capable GPU for supported local transcription/encoding acceleration
-- Optional: provider credentials for Groq, OpenRouter, YouTube, Instagram, or Supabase features
+- Optional: provider credentials for Groq, Google AI Studio (Gemini), OpenRouter, YouTube, Instagram, or Supabase features
 
 #### Install system tools
 
@@ -212,7 +212,7 @@ cp .env.example .env
 Choose a provider in `.env`:
 
 ```ini
-# local | groq | openrouter
+# local | groq | openrouter | gemini
 PROVIDER=local
 FALLBACK_TO_LOCAL=true
 
@@ -226,6 +226,7 @@ OLLAMA_STRONG_MODEL=qwen2.5:7b-instruct
 
 # Optional hosted providers
 GROQ_API_KEY=
+GEMINI_API_KEY=
 OPENROUTER_API_KEY=
 ```
 
@@ -365,7 +366,7 @@ The complete list lives in `.env.example`. Common settings:
 
 | Variable | Purpose |
 |---|---|
-| `PROVIDER` | Default provider: `local`, `groq`, or `openrouter` |
+| `PROVIDER` | Default provider: `local`, `groq`, `openrouter`, or `gemini` |
 | `STT_PROVIDER` / `LLM_PROVIDER` | Optional per-stage provider overrides |
 | `FALLBACK_TO_LOCAL` | Allow provider fallback to local services |
 | `WHISPER_MODEL` | faster-whisper model |
@@ -373,6 +374,8 @@ The complete list lives in `.env.example`. Common settings:
 | `OLLAMA_URL` | Ollama server URL |
 | `OLLAMA_FAST_MODEL` / `OLLAMA_STRONG_MODEL` | Local LLM model choices |
 | `GROQ_API_KEY` | Groq API credential |
+| `GEMINI_API_KEY` | Google AI Studio (Gemini) API credential |
+| `GEMINI_FAST_MODEL` / `GEMINI_STRONG_MODEL` | Gemini fast/strong tier models (`GEMINI_MODEL` overrides both) |
 | `OPENROUTER_API_KEY` | OpenRouter API credential |
 | `SHORTLIST` | Number of candidates sent to the stronger scoring stage |
 | `MIN_CLIP_DURATION` / `MAX_CLIP_DURATION` | Clip duration boundaries |

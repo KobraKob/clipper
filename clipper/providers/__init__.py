@@ -92,10 +92,10 @@ class FallbackTranscriber:
 def get_transcriber(s: Settings = settings) -> Transcriber:
     """Instantiate configured transcriber with automatic local fallback."""
     provider = s.stt_provider.lower().strip()
-    if provider in ("groq", "openrouter"):
+    if provider in ("groq", "openrouter", "gemini"):
         has_groq_key = bool(s.groq_api_key or os.getenv("GROQ_API_KEY", ""))
-        if provider == "openrouter" and not has_groq_key:
-            # OpenRouter is an LLM aggregator without audio STT; route directly to local Whisper
+        if provider in ("openrouter", "gemini") and not has_groq_key:
+            # OpenRouter and Gemini LLM modes use Groq Whisper for STT when available, else local Whisper
             from .local import LocalTranscriber
             return LocalTranscriber(s)
 
@@ -111,64 +111,72 @@ def get_transcriber(s: Settings = settings) -> Transcriber:
     if provider == "local":
         from .local import LocalTranscriber
         return LocalTranscriber(s)
-    raise ValueError(f"Unknown STT_PROVIDER: {provider!r}. Supported options: 'local', 'groq', 'openrouter'")
+    raise ValueError(
+        f"Unknown STT_PROVIDER: {provider!r}. Supported options: 'local', 'groq', 'openrouter', 'gemini'"
+    )
+
+
+_LLM_FALLBACK_ORDER: Dict[str, Tuple[str, ...]] = {
+    "groq": ("gemini", "openrouter", "local"),
+    "gemini": ("groq", "openrouter", "local"),
+    "openrouter": ("groq", "gemini", "local"),
+}
+
+
+def _has_provider_credentials(name: str, s: Settings) -> bool:
+    if name == "groq":
+        return bool(s.groq_api_key or os.getenv("GROQ_API_KEY", ""))
+    if name == "gemini":
+        return bool(
+            s.gemini_api_key
+            or os.getenv("GEMINI_API_KEY", "")
+            or os.getenv("GOOGLE_AI_STUDIO_API_KEY", "")
+        )
+    if name == "openrouter":
+        return bool(s.openrouter_api_key or os.getenv("OPENROUTER_API_KEY", ""))
+    if name == "local":
+        return bool(s.fallback_to_local)
+    return False
+
+
+def _instantiate_llm(name: str, s: Settings) -> LLM:
+    if name == "groq":
+        from .groq_provider import GroqLLM
+        return GroqLLM(s)
+    if name == "gemini":
+        from .gemini import GeminiLLM
+        return GeminiLLM(s)
+    if name == "openrouter":
+        from .openrouter import OpenRouterLLM
+        return OpenRouterLLM(s)
+    if name == "local":
+        from .local import OllamaLLM
+        return OllamaLLM(s)
+    raise ValueError(f"Unsupported LLM provider: {name!r}")
 
 
 def get_llm(s: Settings = settings) -> LLM:
     """Instantiate configured LLM provider with multi-stage fallback chain."""
     provider = s.llm_provider.lower().strip()
 
-    if provider == "groq":
-        from .groq_provider import GroqLLM
-        chain: List[Tuple[str, LLM]] = [("groq", GroqLLM(s))]
-
-        # Rollback candidate 1: OpenRouter (NVIDIA Nemotron 3 Ultra 550B)
-        has_openrouter_key = bool(s.openrouter_api_key or os.getenv("OPENROUTER_API_KEY", ""))
-        if has_openrouter_key:
-            try:
-                from .openrouter import OpenRouterLLM
-                chain.append(("openrouter", OpenRouterLLM(s)))
-            except Exception as exc:
-                logger.debug("[providers] OpenRouter fallback unavailable: %s", exc)
-
-        # Rollback candidate 2: Local Ollama
-        if s.fallback_to_local:
-            try:
-                from .local import OllamaLLM
-                chain.append(("local", OllamaLLM(s)))
-            except Exception as exc:
-                logger.debug("[providers] Local Ollama fallback unavailable: %s", exc)
-
-        return ChainedFallbackLLM(chain) if len(chain) > 1 else chain[0][1]
-
-    if provider == "openrouter":
-        from .openrouter import OpenRouterLLM
-        chain: List[Tuple[str, LLM]] = [("openrouter", OpenRouterLLM(s))]
-
-        # Rollback candidate 1: Groq
-        has_groq_key = bool(s.groq_api_key or os.getenv("GROQ_API_KEY", ""))
-        if has_groq_key:
-            try:
-                from .groq_provider import GroqLLM
-                chain.append(("groq", GroqLLM(s)))
-            except Exception as exc:
-                logger.debug("[providers] Groq fallback unavailable: %s", exc)
-
-        # Rollback candidate 2: Local Ollama
-        if s.fallback_to_local:
-            try:
-                from .local import OllamaLLM
-                chain.append(("local", OllamaLLM(s)))
-            except Exception as exc:
-                logger.debug("[providers] Local Ollama fallback unavailable: %s", exc)
-
-        return ChainedFallbackLLM(chain) if len(chain) > 1 else chain[0][1]
-
     if provider == "local":
-        from .local import OllamaLLM
-        return OllamaLLM(s)
+        return _instantiate_llm("local", s)
 
-    raise ValueError(f"Unknown LLM_PROVIDER: {provider!r}. Supported options: 'local', 'groq', 'openrouter'")
+    if provider in _LLM_FALLBACK_ORDER:
+        chain: List[Tuple[str, LLM]] = [(provider, _instantiate_llm(provider, s))]
+        for fallback_name in _LLM_FALLBACK_ORDER[provider]:
+            if not _has_provider_credentials(fallback_name, s):
+                continue
+            try:
+                chain.append((fallback_name, _instantiate_llm(fallback_name, s)))
+            except Exception as exc:
+                logger.debug("[providers] %s fallback unavailable: %s", fallback_name, exc)
+
+        return ChainedFallbackLLM(chain) if len(chain) > 1 else chain[0][1]
+
+    raise ValueError(
+        f"Unknown LLM_PROVIDER: {provider!r}. Supported options: 'local', 'groq', 'openrouter', 'gemini'"
+    )
 
 
 __all__ = [

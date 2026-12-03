@@ -14,6 +14,7 @@ import { Icon } from "@astryxdesign/core/Icon";
 import { NumberInput } from "@astryxdesign/core/NumberInput";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
+import { Selector } from "@astryxdesign/core/Selector";
 import { Slider } from "@astryxdesign/core/Slider";
 import { HStack, VStack } from "@astryxdesign/core/Stack";
 import { Switch } from "@astryxdesign/core/Switch";
@@ -21,7 +22,7 @@ import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { CaptionPreviewSwatch } from "@/components/CaptionSwatch";
 import { MusicGlyph, SlidersGlyph, SparklesGlyph } from "@/components/StudioIcons";
-import { providerNote } from "@/lib/api";
+import { GEMINI_MODEL_OPTIONS, PROVIDER_OPTIONS, providerNote } from "@/lib/api";
 import { CAPTION_STYLE_OPTIONS, type CaptionCategory } from "@/lib/captionStyles";
 import type { DualFocusRenderMode, Provider, SocialTemplate } from "@/lib/types";
 
@@ -31,6 +32,7 @@ export type DualFocusCutOptions = {
   renderMode: DualFocusRenderMode;
   clipCount: number;
   provider: Provider;
+  geminiModel: string;
   captions: boolean;
   captionStyle: string;
   captionCategory: "all" | CaptionCategory;
@@ -51,6 +53,7 @@ export const DEFAULT_DUAL_FOCUS_CUT_OPTIONS: DualFocusCutOptions = {
   renderMode: "single",
   clipCount: 5,
   provider: "local",
+  geminiModel: "auto",
   captions: true,
   captionStyle: "bold_pop",
   captionCategory: "all",
@@ -67,11 +70,7 @@ export const DEFAULT_DUAL_FOCUS_CUT_OPTIONS: DualFocusCutOptions = {
   soundtrackOverflow: "trim",
 };
 
-const PROVIDERS: { value: Provider; label: string }[] = [
-  { value: "local", label: "Local" },
-  { value: "groq", label: "Groq" },
-  { value: "openrouter", label: "OpenRouter" },
-];
+const PROVIDERS = PROVIDER_OPTIONS;
 
 const CATEGORY_FILTERS: { value: "all" | CaptionCategory; label: string }[] = [
   { value: "all", label: "All" },
@@ -202,7 +201,7 @@ export function CutOptionsPanel({
       ) : null}
 
       {options.renderMode === "ai_clips" || options.captions ? (
-        <VStack gap={1}>
+        <VStack gap={2}>
           <SegmentedControl
             label="AI &amp; transcription provider"
             value={options.provider}
@@ -217,6 +216,16 @@ export function CutOptionsPanel({
           <Text type="supporting" size="2xs" color="secondary">
             {providerNote(options.provider)}
           </Text>
+          {options.provider === "gemini" ? (
+            <Selector
+              label="Gemini model"
+              size="sm"
+              value={options.geminiModel}
+              onChange={(val) => onChange({ geminiModel: val })}
+              options={GEMINI_MODEL_OPTIONS}
+              width="100%"
+            />
+          ) : null}
         </VStack>
       ) : null}
 

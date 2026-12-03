@@ -19,7 +19,7 @@ import { Skeleton } from "@astryxdesign/core/Skeleton";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import { fetchJobs } from "@/lib/api";
+import { fetchJobs, formatProviderLabel } from "@/lib/api";
 import type { JobView } from "@/lib/types";
 import { FilmGlyph, PlusGlyph, ScissorsGlyph } from "@/components/StudioIcons";
 
@@ -246,8 +246,8 @@ export function HomeStudioPulse() {
                         label={summarizeTitle(job)}
                         description={
                           active
-                            ? job.progressMessage || `${job.provider} · ${meta.label}`
-                            : `${job.provider} · ${clipCount} clip${clipCount === 1 ? "" : "s"} · ${job.vertical ? "9:16" : "Source"}`
+                            ? job.progressMessage || `${formatProviderLabel(job.provider, job.llmModel)} · ${meta.label}`
+                            : `${formatProviderLabel(job.provider, job.llmModel)} · ${clipCount} clip${clipCount === 1 ? "" : "s"} · ${job.vertical ? "9:16" : "Source"}`
                         }
                         startContent={
                           <StatusDot

@@ -21,6 +21,7 @@ export async function POST(request: Request) {
       renderMode: body.renderMode,
       clipCount: body.clipCount,
       provider: body.provider,
+      llmModel: body.llmModel,
       captions: body.captions,
       captionStyle: body.captionStyle,
       hookOverlay: body.hookOverlay,

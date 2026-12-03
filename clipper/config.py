@@ -30,7 +30,7 @@ def _default_stt_provider() -> str:
     if env_stt:
         return env_stt
     prov = os.getenv("PROVIDER", "local").lower().strip()
-    if prov == "openrouter":
+    if prov in ("openrouter", "gemini"):
         return "groq" if os.getenv("GROQ_API_KEY") else "local"
     return prov or "local"
 
@@ -64,6 +64,13 @@ class Settings:
     openrouter_api_key: str = _env("OPENROUTER_API_KEY", "")
     openrouter_model: str = _env("OPENROUTER_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
     openrouter_base_url: str = _env("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+
+    # Google AI Studio (Gemini API)
+    gemini_api_key: str = _env("GEMINI_API_KEY", _env("GOOGLE_AI_STUDIO_API_KEY", ""))
+    gemini_model: str = _env("GEMINI_MODEL", "")
+    gemini_fast: str = _env("GEMINI_FAST_MODEL", "gemini-2.5-flash")
+    gemini_strong: str = _env("GEMINI_STRONG_MODEL", "gemini-2.5-pro")
+    gemini_base_url: str = _env("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta")
 
     # Scoring & candidate constraints
     shortlist: int = int(_env("SHORTLIST", "10"))
@@ -152,9 +159,11 @@ class Settings:
     ) -> Settings:
         """Create a custom Settings instance with overrides (any Settings field may be passed by name)."""
         p = provider or _env("PROVIDER", "local")
+        p_norm = p.lower().strip()
         default_stt = (
-            "groq" if (p == "openrouter" and bool(os.getenv("GROQ_API_KEY") or overrides.get("groq_api_key")))
-            else ("local" if p == "openrouter" else p)
+            "groq"
+            if (p_norm in ("openrouter", "gemini") and bool(os.getenv("GROQ_API_KEY") or overrides.get("groq_api_key")))
+            else ("local" if p_norm in ("openrouter", "gemini") else p)
         )
         base = cls(
             provider=p,

@@ -35,6 +35,18 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(s.stt_provider, "groq")
         self.assertEqual(s.llm_provider, "local")
 
+    def test_gemini_provider_settings(self):
+        s = Settings.create_custom(
+            provider="gemini",
+            groq_api_key="test-groq-key",
+            gemini_api_key="AQ.test-key",
+            gemini_model="gemini-2.5-flash",
+        )
+        self.assertEqual(s.provider, "gemini")
+        self.assertEqual(s.llm_provider, "gemini")
+        self.assertEqual(s.stt_provider, "groq")
+        self.assertEqual(s.gemini_model, "gemini-2.5-flash")
+
 
 if __name__ == "__main__":
     unittest.main()

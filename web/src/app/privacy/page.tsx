@@ -46,9 +46,9 @@ export default function PrivacyPage() {
         <Heading level={2}>Where processing happens</Heading>
         <Text color="secondary">
           Video processing and job storage use the application runtime and its configured storage paths.
-          Speech and language processing can use local Ollama models or external providers such as Groq
-          or OpenRouter, depending on configuration. The selected provider may receive the media or
-          extracted content required for the configured processing step.
+          Speech and language processing can use local Ollama models or external providers such as Groq,
+          Google AI Studio (Gemini), or OpenRouter, depending on configuration. The selected provider may
+          receive the media or extracted content required for the configured processing step.
         </Text>
         <Text color="secondary">
           Cloud scheduling is optional. When enabled, the application uses the operator-configured

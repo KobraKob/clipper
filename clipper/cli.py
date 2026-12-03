@@ -49,12 +49,32 @@ def _setup_logging(verbose: bool) -> None:
     )
 
 
+def _model_overrides(provider: Optional[str], model: Optional[str]) -> dict[str, str]:
+    """Map an explicit --model override to the active provider's Settings fields."""
+    clean_model = (model or "").strip()
+    if not clean_model:
+        return {}
+    target_provider = (
+        provider or default_settings.llm_provider or default_settings.provider
+    ).lower().strip()
+    mapping = {
+        "gemini": {"gemini_model": clean_model},
+        "openrouter": {"openrouter_model": clean_model},
+        "groq": {"groq_fast": clean_model, "groq_strong": clean_model},
+        "local": {"ollama_fast": clean_model, "ollama_strong": clean_model},
+    }
+    return mapping.get(target_provider, {})
+
+
 @app.command()
 def run(
     source: str = typer.Argument(..., help="Path to local video file or URL (YouTube, etc.)."),
     clips: int = typer.Option(5, "--clips", "-n", min=1, max=10, help="Number of top clips to export (1–10)."),
     provider: Optional[str] = typer.Option(
-        None, "--provider", "-p", help="Provider switch ('local', 'groq', or 'openrouter'). Overrides .env."
+        None, "--provider", "-p", help="Provider switch ('local', 'groq', 'openrouter', or 'gemini'). Overrides .env."
+    ),
+    model: Optional[str] = typer.Option(
+        None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash, gemini-2.5-pro)."
     ),
     vertical: bool = typer.Option(
         True, "--vertical/--no-vertical", help="Reframe clips into 9:16 vertical video with face tracking."
@@ -148,6 +168,7 @@ def run(
         ytdlp_force_ipv4=force_ipv4,
         ytdlp_proxy=proxy,
         clip_selection_mode=selection_mode,
+        **_model_overrides(provider, model),
     )
 
     try:
@@ -365,7 +386,7 @@ def analytics(
 @app.command()
 def transcribe(
     source: str = typer.Argument(..., help="Path to video or audio file."),
-    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Provider ('local', 'groq', or 'openrouter')."),
+    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Provider ('local', 'groq', 'openrouter', or 'gemini')."),
     workdir: str = typer.Option("workdir", "--workdir", "-w", help="Working cache directory."),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose logs."),
 ) -> None:
@@ -399,7 +420,8 @@ def transcribe(
 def score_only(
     transcript_file: str = typer.Argument(..., help="Path to existing transcript.json."),
     clips: int = typer.Option(5, "--clips", "-n", min=1, max=10, help="Number of clips to select (1–10)."),
-    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="LLM Provider ('local', 'groq', or 'openrouter')."),
+    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="LLM Provider ('local', 'groq', 'openrouter', or 'gemini')."),
+    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash)."),
 ) -> None:
     """Score candidates from an existing transcript.json without video re-encoding."""
     p = pathlib.Path(transcript_file)
@@ -409,7 +431,7 @@ def score_only(
 
     data = json.loads(p.read_text(encoding="utf-8"))
     segments = data.get("segments", [])
-    custom_settings = Settings.create_custom(provider=provider)
+    custom_settings = Settings.create_custom(provider=provider, **_model_overrides(provider, model))
 
     from .providers import get_llm
 
@@ -510,7 +532,8 @@ def dual_focus(
     loudnorm: bool = typer.Option(True, "--loudnorm/--no-loudnorm", help="Normalize audio loudness to -14 LUFS."),
     captions: bool = typer.Option(False, "--captions/--no-captions", help="Transcribe speech and burn animated captions."),
     caption_style: Optional[str] = typer.Option(None, "--caption-style", "-s", help="Caption preset key when --captions is enabled."),
-    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Transcription/AI provider override: local | groq | openrouter."),
+    provider: Optional[str] = typer.Option(None, "--provider", "-p", help="Transcription/AI provider override: local | groq | openrouter | gemini."),
+    model: Optional[str] = typer.Option(None, "--model", help="Optional LLM model override (e.g. gemini-2.5-flash)."),
     hook_overlay: bool = typer.Option(False, "--hook-overlay/--no-hook-overlay", help="Burn opening label headline for first 2.5s."),
     progress_bar: bool = typer.Option(False, "--progress-bar/--no-progress-bar", help="Render animated bottom progress bar."),
     template: str = typer.Option("none", "--template", help="Social frame: none | x | instagram | headline."),
@@ -557,7 +580,15 @@ def dual_focus(
             template=template,
             template_display_name=template_display_name,
             template_handle=template_handle,
-            app_settings=Settings.create_custom(provider=provider, video_encoder=encoder) if (encoder or provider) else default_settings,
+            app_settings=(
+                Settings.create_custom(
+                    provider=provider,
+                    video_encoder=encoder,
+                    **_model_overrides(provider, model),
+                )
+                if (encoder or provider or model)
+                else default_settings
+            ),
         )
         clip = (manifest.get("clips") or [{}])[0]
         console.print(

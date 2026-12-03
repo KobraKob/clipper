@@ -146,6 +146,40 @@ test("createJob supports URLs without errors", async () => {
   assert.equal(job.sourceKind, "url");
   assert.equal(job.provider, "groq");
   assert.equal(job.clipCount, 3);
+  await deleteJob(job.id);
+});
+
+test("createJob supports gemini provider and validated llmModel selection", async () => {
+  const job = await createJob({
+    sourceUrl: "https://www.youtube.com/watch?v=gemini-sample",
+    clipCount: 2,
+    provider: "gemini",
+    llmModel: "gemini-2.5-flash",
+    vertical: true,
+    captions: true,
+  });
+
+  try {
+    assert.ok(job.id);
+    assert.equal(job.provider, "gemini");
+    assert.equal(job.llmModel, "gemini-2.5-flash");
+  } finally {
+    await deleteJob(job.id);
+  }
+
+  await assert.rejects(
+    async () => {
+      await createJob({
+        sourceUrl: "https://www.youtube.com/watch?v=bad-model",
+        clipCount: 2,
+        provider: "gemini",
+        llmModel: "--bad flag",
+        vertical: true,
+        captions: true,
+      });
+    },
+    { message: /Choose a valid Gemini model identifier/ },
+  );
 });
 
 test("createJob supports valid local file and rejects non-existent or disallowed files", async () => {

@@ -42,7 +42,15 @@ import {
   SlidersGlyph,
   SparklesGlyph,
 } from "@/components/StudioIcons";
-import { createJob, providerNote, uploadSoundtrack, uploadVideo } from "@/lib/api";
+import {
+  createJob,
+  formatProviderLabel,
+  GEMINI_MODEL_OPTIONS,
+  PROVIDER_OPTIONS,
+  providerNote,
+  uploadSoundtrack,
+  uploadVideo,
+} from "@/lib/api";
 import { CAPTION_STYLE_OPTIONS, type CaptionCategory } from "@/lib/captionStyles";
 import type { Layout, Provider, SocialTemplate, VideoEncoder } from "@/lib/types";
 
@@ -55,6 +63,7 @@ type CaptionOption = (typeof CAPTION_STYLE_OPTIONS)[number];
 type Settings = {
   clipCount: number;
   provider: Provider;
+  geminiModel: string;
   vertical: boolean;
   captions: boolean;
   captionStyle: string;
@@ -78,6 +87,7 @@ type Settings = {
 const DEFAULTS: Settings = {
   clipCount: 5,
   provider: "local",
+  geminiModel: "auto",
   vertical: true,
   captions: true,
   captionStyle: "bold_pop",
@@ -124,11 +134,7 @@ const SOCIAL_TEMPLATES: { value: SocialTemplate; label: string; note: string }[]
   { value: "headline", label: "Headline", note: "Bold editorial banner, video frame, and pull-quote footer." },
 ];
 
-const PROVIDERS: { value: Provider; label: string }[] = [
-  { value: "local", label: "Local" },
-  { value: "groq", label: "Groq" },
-  { value: "openrouter", label: "OpenRouter" },
-];
+const PROVIDERS = PROVIDER_OPTIONS;
 
 const ENCODERS: { value: VideoEncoder; label: string; description: string }[] = [
   { value: "auto", label: "Auto (recommended)", description: "NVENC GPU preferred with CPU fallback" },
@@ -477,6 +483,10 @@ export function CutForm() {
       if (raw) {
         const saved = JSON.parse(raw) as Partial<Settings>;
         const next = { ...DEFAULTS, ...saved };
+        if (!PROVIDERS.some((p) => p.value === next.provider)) next.provider = DEFAULTS.provider;
+        if (typeof next.geminiModel !== "string" || !next.geminiModel.trim()) {
+          next.geminiModel = DEFAULTS.geminiModel;
+        }
         if (!CAPTION_STYLE_OPTIONS.some((o) => o.key === next.captionStyle)) next.captionStyle = DEFAULTS.captionStyle;
         if (!SOCIAL_TEMPLATES.some((o) => o.value === next.template)) next.template = DEFAULTS.template;
         next.templateDisplayName = String(next.templateDisplayName || DEFAULTS.templateDisplayName).slice(0, 40);
@@ -580,7 +590,10 @@ export function CutForm() {
   const selectedOption =
     CAPTION_STYLE_OPTIONS.find((o) => o.key === settings.captionStyle) || CAPTION_STYLE_OPTIONS[0];
   const layoutLabel = LAYOUTS.find((l) => l.value === settings.layout)?.label ?? "Fill 9:16";
-  const providerLabel = PROVIDERS.find((p) => p.value === settings.provider)?.label ?? settings.provider;
+  const providerLabel = formatProviderLabel(
+    settings.provider,
+    settings.provider === "gemini" ? settings.geminiModel : undefined,
+  );
   const encoderLabel = ENCODERS.find((e) => e.value === settings.videoEncoder)?.label ?? settings.videoEncoder;
   const volumeLabel = VOLUMES.find((v) => v.num === settings.soundtrackVolume);
   const sourceKind = describeSource(sourceUrl, uploadedName);
@@ -803,6 +816,7 @@ export function CutForm() {
         sourceUrl: trimmed,
         clipCount: settings.clipCount,
         provider: settings.provider,
+        llmModel: settings.provider === "gemini" && settings.geminiModel !== "auto" ? settings.geminiModel : undefined,
         vertical: settings.vertical,
         captions: settings.captions,
         captionStyle: settings.captionStyle,
@@ -1336,6 +1350,17 @@ export function CutForm() {
                     <Text type="supporting" color="secondary">
                       {providerNote(settings.provider)}
                     </Text>
+
+                    {settings.provider === "gemini" ? (
+                      <Selector
+                        label="Gemini model"
+                        description="Choose which Google AI Studio model scores clips and writes SEO metadata."
+                        value={settings.geminiModel}
+                        onChange={(val) => patch({ geminiModel: val })}
+                        options={GEMINI_MODEL_OPTIONS}
+                        width="100%"
+                      />
+                    ) : null}
 
                     <Selector
                       label="Video encoder"

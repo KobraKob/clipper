@@ -271,6 +271,7 @@ export function DualFocusCropEditor({
             renderMode: job.renderMode || "single",
             clipCount: job.clipCount || prev.clipCount,
             provider: job.provider || prev.provider,
+            geminiModel: job.llmModel || "auto",
             captions: job.captions,
             captionStyle: job.captionStyle || prev.captionStyle,
             hookOverlay: job.hookOverlay ?? prev.hookOverlay,
@@ -714,6 +715,10 @@ export function DualFocusCropEditor({
         renderMode: cutOptions.renderMode,
         clipCount: cutOptions.renderMode === "ai_clips" ? cutOptions.clipCount : 1,
         provider: cutOptions.provider,
+        llmModel:
+          cutOptions.provider === "gemini" && cutOptions.geminiModel !== "auto"
+            ? cutOptions.geminiModel
+            : undefined,
         captions: cutOptions.captions,
         captionStyle: cutOptions.captionStyle,
         hookOverlay: cutOptions.hookOverlay,

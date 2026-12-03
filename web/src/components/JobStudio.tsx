@@ -40,6 +40,7 @@ import {
   fetchJob,
   fetchJobLogs,
   fetchJobStatus,
+  formatProviderLabel,
   patchClip,
   rerenderClip,
 } from "@/lib/api";
@@ -452,7 +453,7 @@ export function JobStudio({ jobId }: { jobId: string }) {
                 />
                 <Text type="code" size="2xs" color="secondary">
                   {[
-                    job.mode === "dual_focus" ? "Dual Focus Crop" : job.provider,
+                    job.mode === "dual_focus" ? "Dual Focus Crop" : formatProviderLabel(job.provider, job.llmModel),
                     job.vertical ? "9:16" : "16:9",
                     job.captions ? job.captionStyle || "Captions" : "No captions",
                   ].join(" · ")}

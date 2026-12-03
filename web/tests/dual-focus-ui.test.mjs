@@ -78,11 +78,36 @@ test("CutOptionsPanel renders render-mode, clip count, captions presets, templat
   assert.match(aiHtml, /Single video \(1\)/);
   assert.match(aiHtml, /AI highlight clips/);
   assert.match(aiHtml, /Clips to render/);
+  assert.match(aiHtml, /Gemini/);
   assert.match(aiHtml, /Burned-in captions/);
   for (const styleOpt of CAPTION_STYLE_OPTIONS) {
     assert.match(aiHtml, new RegExp(styleOpt.label));
   }
   assert.match(aiHtml, /TEMPLATES, RETENTION &amp; SOUNDTRACK/);
+
+  const geminiHtml = renderWithTheme(
+    React.createElement(CutOptionsPanel, {
+      options: {
+        ...DEFAULT_DUAL_FOCUS_CUT_OPTIONS,
+        renderMode: "ai_clips",
+        provider: "gemini",
+        geminiModel: "gemini-2.5-flash",
+        captions: true,
+      },
+      onChange: () => {},
+      soundtrackFile: null,
+      soundtrackName: "",
+      soundtrackPreviewUrl: "",
+      soundtrackDuration: 0,
+      uploadingSoundtrack: false,
+      soundtrackError: "",
+      onSoundtrackFiles: () => {},
+      onSoundtrackMetadata: () => {},
+      onClearSoundtrack: () => {},
+    }),
+  );
+  assert.match(geminiHtml, /Gemini model/);
+  assert.match(geminiHtml, /Gemini 2\.5 Flash/);
 });
 
 test("CropRegionOverlay renders both independent regions and all 8 accessible resize handles for selected region", () => {

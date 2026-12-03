@@ -149,10 +149,16 @@ class TestOpenRouter(unittest.TestCase):
             llm_provider="groq",
             groq_api_key="mock-groq-key",
             openrouter_api_key="mock-openrouter-key",
+            gemini_api_key="",
             fallback_to_local=False,
         )
 
-        llm = get_llm(s)
+        with patch.dict(
+            "os.environ",
+            {"GEMINI_API_KEY": "", "GOOGLE_AI_STUDIO_API_KEY": ""},
+            clear=False,
+        ):
+            llm = get_llm(s)
         self.assertIsInstance(llm, ChainedFallbackLLM)
         names = [name for name, _ in llm.chain]
         self.assertEqual(names, ["groq", "openrouter"])
@@ -171,10 +177,16 @@ class TestOpenRouter(unittest.TestCase):
             llm_provider="openrouter",
             openrouter_api_key="mock-openrouter-key",
             groq_api_key="mock-groq-key",
+            gemini_api_key="",
             fallback_to_local=False,
         )
 
-        llm = get_llm(s)
+        with patch.dict(
+            "os.environ",
+            {"GEMINI_API_KEY": "", "GOOGLE_AI_STUDIO_API_KEY": ""},
+            clear=False,
+        ):
+            llm = get_llm(s)
         self.assertIsInstance(llm, ChainedFallbackLLM)
         names = [name for name, _ in llm.chain]
         self.assertEqual(names, ["openrouter", "groq"])

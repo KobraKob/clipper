@@ -959,9 +959,12 @@ def render_dual_focus_video(
     from .social_templates import apply_social_template, validate_social_template
     from .soundtrack import analyze_soundtrack, mix_manual_soundtrack, mix_soundtrack
 
-    s = app_settings or default_settings
-    if provider:
+    if app_settings is not None:
+        s = app_settings
+    elif provider or encoder:
         s = Settings.create_custom(provider=provider, video_encoder=encoder)
+    else:
+        s = default_settings
 
     validated_template = validate_social_template(template)
     resolved_style = get_style(caption_style or s.caption_style, s.caption_position or None) if captions else None

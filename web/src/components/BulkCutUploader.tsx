@@ -19,7 +19,7 @@ import { Switch } from "@astryxdesign/core/Switch";
 import { useToast } from "@astryxdesign/core/Toast";
 import { Text } from "@astryxdesign/core/Text";
 import { FilmGlyph, MusicGlyph, PlusGlyph, TrashGlyph } from "@/components/StudioIcons";
-import { createJob, uploadSoundtrack, uploadVideo } from "@/lib/api";
+import { createJob, GEMINI_MODEL_OPTIONS, PROVIDER_OPTIONS, uploadSoundtrack, uploadVideo } from "@/lib/api";
 import { CAPTION_STYLE_OPTIONS } from "@/lib/captionStyles";
 import type { Layout, Provider } from "@/lib/types";
 
@@ -59,6 +59,7 @@ export function BulkCutUploader({ onCreated }: { onCreated: () => void }) {
 
   const [clipCount, setClipCount] = useState(5);
   const [provider, setProvider] = useState<Provider>("local");
+  const [geminiModel, setGeminiModel] = useState("auto");
   const [layout, setLayout] = useState<Layout>("fill");
   const [captionStyle, setCaptionStyle] = useState(CAPTION_STYLE_OPTIONS[0].key);
   const [loudnorm, setLoudnorm] = useState(true);
@@ -147,6 +148,7 @@ export function BulkCutUploader({ onCreated }: { onCreated: () => void }) {
           sourceUrl: uploaded.path,
           clipCount,
           provider,
+          llmModel: provider === "gemini" && geminiModel !== "auto" ? geminiModel : undefined,
           vertical: true,
           captions: true,
           captionStyle,
@@ -252,13 +254,20 @@ export function BulkCutUploader({ onCreated }: { onCreated: () => void }) {
           value={provider}
           onChange={(v) => setProvider(v as Provider)}
           isDisabled={running}
-          options={[
-            { value: "local", label: "Local" },
-            { value: "groq", label: "Groq" },
-            { value: "openrouter", label: "OpenRouter" },
-          ]}
+          options={PROVIDER_OPTIONS}
           width="100%"
         />
+
+        {provider === "gemini" ? (
+          <Selector
+            label="Gemini model"
+            value={geminiModel}
+            onChange={setGeminiModel}
+            isDisabled={running}
+            options={GEMINI_MODEL_OPTIONS}
+            width="100%"
+          />
+        ) : null}
 
         <Selector
           label="Crop layout"

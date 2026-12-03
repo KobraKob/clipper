@@ -124,6 +124,7 @@ async function validateUploadedSoundtrack(filePath: string): Promise<string> {
 
 type RenderOptionInput = {
   provider?: string;
+  llmModel?: string;
   captions?: boolean;
   captionStyle?: string;
   template?: string;
@@ -144,6 +145,7 @@ type RenderOptionInput = {
 
 type NormalizedRenderOptions = {
   provider: Provider;
+  llmModel?: string;
   captions: boolean;
   captionStyle: string;
   template: SocialTemplate;
@@ -220,10 +222,28 @@ async function normalizeRenderOptions(
   }
 
   const provider: Provider =
-    input.provider === "groq" ? "groq" : input.provider === "openrouter" ? "openrouter" : "local";
+    input.provider === "groq"
+      ? "groq"
+      : input.provider === "openrouter"
+        ? "openrouter"
+        : input.provider === "gemini"
+          ? "gemini"
+          : "local";
+
+  let llmModel: string | undefined;
+  if (provider === "gemini" && typeof input.llmModel === "string") {
+    const trimmedModel = input.llmModel.trim();
+    if (trimmedModel && trimmedModel !== "auto") {
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/.test(trimmedModel)) {
+        throw new Error("Choose a valid Gemini model identifier.");
+      }
+      llmModel = trimmedModel;
+    }
+  }
 
   return {
     provider,
+    llmModel,
     captions: input.captions !== undefined ? Boolean(input.captions) : defaults.defaultCaptions,
     captionStyle,
     template,
@@ -244,6 +264,9 @@ async function normalizeRenderOptions(
 }
 
 function appendCommonRenderArgs(args: string[], job: Job): void {
+  if (job.llmModel && job.provider === "gemini") {
+    args.push("--model", job.llmModel);
+  }
   args.push("--caption-style", job.captionStyle || "bold_pop");
   args.push("--template", job.template || "none");
   args.push("--template-name", job.templateDisplayName || "Your Name");
@@ -850,6 +873,7 @@ export async function createJob(input: CreateJobInput): Promise<JobView> {
     sourceKind: isUrl ? "url" : "file",
     clipCount,
     provider: opts.provider,
+    ...(opts.llmModel ? { llmModel: opts.llmModel } : {}),
     vertical: Boolean(input.vertical),
     captions: opts.captions,
     captionStyle: opts.captionStyle,
@@ -2031,6 +2055,7 @@ export async function createDualFocusJob(
     sourceKind: resolvedSource.sourceKind,
     clipCount,
     provider: opts.provider,
+    ...(opts.llmModel ? { llmModel: opts.llmModel } : {}),
     vertical: true,
     captions: opts.captions,
     captionStyle: opts.captionStyle,

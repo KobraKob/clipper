@@ -1,6 +1,6 @@
 import type { DualFocusCropSettings } from "./dualFocusSchema";
 
-export type Provider = "local" | "groq" | "openrouter";
+export type Provider = "local" | "groq" | "openrouter" | "gemini";
 export type Layout = "fill" | "fit_blur" | "split_screen" | "dual_focus";
 export type JobMode = "auto_clips" | "dual_focus";
 export type SocialTemplate = "none" | "x" | "instagram" | "headline";
@@ -187,6 +187,7 @@ export type CreateDualFocusJobInput = {
   renderMode?: DualFocusRenderMode;
   clipCount?: number;
   provider?: Provider;
+  llmModel?: string;
   captions?: boolean;
   captionStyle?: string;
   hookOverlay?: boolean;
@@ -216,6 +217,7 @@ export type Job = {
   sourceKind: "url" | "file";
   clipCount: number;
   provider: Provider;
+  llmModel?: string;
   vertical: boolean;
   captions: boolean;
   captionStyle: string;
@@ -254,6 +256,7 @@ export type CreateJobInput = {
   fileName?: string;
   clipCount: number;
   provider: Provider;
+  llmModel?: string;
   vertical: boolean;
   captions: boolean;
   captionStyle?: string;
